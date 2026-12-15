@@ -303,6 +303,7 @@ QML 收到新页列表时按优先级恢复位置：
 - 多 rendition 时侧边栏顶部显示版本切换（当前版本加粗，其余链接到 `/__epub_rendition?i=N`，与书库打开端点同样的“打开中”页 + 轮询刷新），底部工具栏另有“版本”按钮弹出版本面板（与侧边栏共用端点）；两版标题相同时以 OPF 路径后缀区分（如 `EPUB/package` / `EPUB/package-braille`）。应用内“记住上次版本”的自动应用每本书只执行一次，浏览器端发起的切换不会被它覆盖回去；
 - 每页底部工具栏含上一章/下一章（按当前页在书脊中的位置生成绝对链接，首尾为禁用态）、书库与字体按钮。书库为右侧浮动面板（列表来自应用内书库模型），点击条目经 `/__epub_open?path=...` 让应用打开该书并由轮询刷新；字体面板缩放根字号（50%–200%，`localStorage` 持久化，em 型排版跟随，固定 pt 字号不跟随）；
 - HTML 页面显式以 `text/html; charset=utf-8` 返回并剥离开头的 XML 声明（`application/xhtml+xml` 会让部分浏览器直接下载为文件而不是渲染页面）；页面判定不只看后缀：还结合 manifest 的 `application/xhtml+xml`/`text/html` 媒体类型集合（章节条目可能没有 `.xhtml` 扩展名）与内容嗅探（开头出现 `<html`），非页面条目在 MIME 未知时按魔数嗅探常见图片格式；禁缓存头在 `servePath()` 内统一施加，因为缺省处理器返回的响应不经过 after-request 处理器；
+- 预览强制横排以与应用内 RichText 一致：内联 `html{-epub-writing-mode:horizontal-tb !important;writing-mode:horizontal-tb !important}` 覆盖书籍样式中的竖排声明（如同时引入 horizontal.css 与 vertical.css 的日文书，支持 `-epub-` 前缀的浏览器会竖排）；
 - 其他条目按扩展名通过 `QMimeDatabase` 决定 MIME；
 - 请求路径规范化后查索引，未命中统一 404。
 

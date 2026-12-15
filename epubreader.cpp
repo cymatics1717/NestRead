@@ -1679,6 +1679,10 @@ QByteArray EpubReader::previewHtml(const QByteArray &input, const QString &baseD
     // govern everything except intrinsic image overflow.
     QByteArray style =
         "<style>img{max-width:100%;height:auto}"
+        // Preview always lays out horizontally like the in-app RichText view;
+        // some books ship -epub-writing-mode: vertical-rl which supporting
+        // browsers (e.g. Firefox) would otherwise honor.
+        "html{-epub-writing-mode:horizontal-tb !important;writing-mode:horizontal-tb !important}"
         ".og-toc-sidebar{position:fixed;top:0;left:0;bottom:0;width:260px;max-width:80vw;overflow:auto;"
         "background:#f5f5f5;border-right:1px solid #ccc;padding:12px;transform:translateX(-280px);"
         "transition:transform .25s;z-index:9999;font-size:14px;line-height:1.6}"
