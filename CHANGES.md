@@ -1,0 +1,53 @@
+
+## 0.2.0
+
+* 性能：解压/解析/书库扫描移到工作线程，重复打开命中缓存；样式注入改为字节级插入（不再逐页 DOM 解析）。
+* 跨平台：删除所有硬编码的 `C:/ebook` 开发机路径；新增 Android 部署设置。
+* 存储：EPUB 改为懒解压内存虚拟层（条目索引 + 按需解压 + LRU 缓存），不再写磁盘缓存目录；图片经 `epub://` 资源提供器/网络拦截器供给，多平台一致且无落盘权限要求。
+* 移动端：窄屏触控布局（大按钮、边缘点击翻页、中央点击切换工具栏）、删除无限呼吸动画、`FileDialog` 打开文件。
+* 修复：EPUB3 nav 按 `properties="nav"` 解析、EPUB2 按 `spine@toc` 解析 NCX（旧代码按 id="ncx" 猜测并有 `if(true||...)` 死分支）；HTTP 预览改为单个缺省处理器（不再写死 5 层路径且可拦截路径穿越）；空书脊/空版本不再崩溃；翻页到首尾不再取模绕回。
+* 体验：记住上一本书与每本书的阅读章节、字号与深色模式；底部工具栏显示章节与页码；打开/解析失败弹窗提示。
+* 超长章节分页：按真实视口宽度与字号测量切块，只渲染当前一屏（C++ 后台切片，含图片缩放、表格/长段落再切分与锚点页映射），不再把整章渲染为一张巨型纹理；改字号/旋转/缩放窗口自动重分页并保持位置。
+
+## 0.1版本的功能
+[GFM]风格的check list,☐☒☑
+
+* [ ] ☑支持EPUB 2.0和EPUB 3.0格式的目录解析.
+* [ ] ☑支持[Qt HTTP Server].每个页面提供本地浏览器的预览.
+* [ ] ☑支持有多个rendition的EPUB格式[multiple-rendition].
+* [ ] ☑支持Windows/Linux/macOS平台,轻量级,无额外的浏览器内核.
+* [x] ☒~~支持PDF, mobi/azw3~~
+
+---
+* [ ] ☑UI: 翻页效果,动画过渡, 支持鼠标交互.键盘交互
+* [ ] ☑UI: 页面背景,呼吸灯效果
+* [x] ☒UI: ~~图片的自适应~~
+
+
+## 问题整理
+---
+- Qt的Text组件对RichText的支持是html4. 所以HTML5里的svg的tag是不支持的
+- 对于体积较大的书籍全部解压可能速度较慢, 对此，可考虑将对打开的指定章节文件进行解析加载，也可以预加载相邻的章节，
+这样可以大幅度提高阅读器的打开体验。[ref-urls]
+---
+
+## 附加内容
+
+### EPUB 3电子书资源
+样例文件,[epub3-samples]
+
+### Qt的文本渲染功能
+---------------------------------------
+
+- Qt的富文本支持,HTML4的子集,[Text.RichText]
+- Qt的markdown功能,CommonMark+GitHub,[Text.MarkdownText]
+
+
+[multiple-rendition]: https://www.w3.org/TR/epub-multi-rend-11/#container
+[epub3-samples]: https://idpf.github.io/epub3-samples/30/samples.html
+[1]: https://www.qt.io
+[Text.RichText]: https://doc.qt.io/qt-6/richtext-html-subset.html
+[Text.MarkdownText]: https://doc.qt.io/qt-6/qml-qtquick-text.html#textFormat-prop
+[GFM]: https://github.github.com/gfm/#task-list-items-extension-
+[ref-urls]: https://tech.qimao.com/qian-xi-epub-ge-shi-ji-jie-xi-she-ji/
+[Qt HTTP Server]: https://www.qt.io/blog/2019/02/01/qhttpserver-routing-api

@@ -1,0 +1,8 @@
+<RCC>
+    <qresource prefix="/">
+        <file>qml/Main.qml</file>
+        <file>qml/EPage.qml</file>
+        <file>qml/ETreeView.qml</file>
+        <file>CHANGES.md</file>
+    </qresource>
+</RCC>
