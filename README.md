@@ -54,6 +54,8 @@ make rust       # 仅 Rust（rust/target）
 make test       # Rust 核心测试
 ```
 
+Qt Creator 可直接“打开项目”根目录的 `CMakeLists.txt`：`appnestread` 作为运行目标出现在子目录 `qt/` 下，Rust 目标随构建配置选择 cargo profile（Debug → `dev`，其余 → `release`）。IDE 启动的进程可能不继承 shell 的 `PATH`，根工程额外在 `~/.cargo/bin` 查找 cargo；仍找不到时只发出警告并跳过 Rust 目标，Qt 侧照常可编译（而不是让整个工程配置失败）。
+
 两实现各自的 Android / WebAssembly 构建步骤见子项目 README（`qt/README.md`、`rust/README.md`）。
 
 ## 仓库结构

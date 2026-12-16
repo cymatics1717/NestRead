@@ -54,6 +54,8 @@ make rust       # Rust only (rust/target)
 make test       # Rust core tests
 ```
 
+Qt Creator can open the root `CMakeLists.txt` directly ("Open Project"): the `appnestread` run target appears under the `qt/` subdirectory, and the Rust target picks the cargo profile from the build configuration (Debug → `dev`, otherwise → `release`). Processes started from the IDE may not inherit the shell `PATH`, so the root project also looks for cargo in `~/.cargo/bin`; if it is still missing, a warning is issued and only the Rust target is skipped, leaving the Qt side buildable (instead of failing the whole configuration).
+
 Android and WebAssembly build steps for each implementation are in the subproject READMEs (`qt/README.en.md`, `rust/README.en.md`).
 
 ## Layout
