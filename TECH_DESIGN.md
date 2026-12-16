@@ -379,6 +379,8 @@ CMake 依赖：`Core`、`CorePrivate`、`Quick`、`Xml`、`Network`、`HttpServe
   - **构建（命令行）**：必须 JDK 17（本机系统 Java 为 8，Gradle 会失败）；Qt 工具链用 `ANDROID_NDK_ROOT` 定位 NDK 工具链（误传 `ANDROID_NDK` 会回退宿主机编译器，目标类型不对而在部署设置生成阶段报 “not a valid android executable target”）；还需 `QT_HOST_PATH`（桌面 kit）、`QT_ANDROID_ABIS` 与 `QT_USE_TARGET_ANDROID_BUILD_DIR=ON`。完整命令见 README；
   - **窗口与嵌边**：`Main.qml` 对移动平台使用全屏尺寸（早期 80%×85% 在 Android 16 自由窗口下被保留，逻辑宽度只剩 ~283dp 使紧凑页脚溢出）；用 `SafeArea.margins` 给页眉/页脚让出状态栏与手势条；`main.cpp` 在 Android 固定浅色 `ColorScheme`，使 Qt 同步状态栏深色图标（应用内深色模式只改阅读页配色）与 Material 控件配色一致。系统栏主题另在 `android/res/values/styles.xml` 声明 `windowLightStatusBar`；
   - **紧凑布局**：页脚按钮全部 `flat` 并限宽（Material 非 flat 按钮在 ToolBar 内是浅色胶囊配白色前景文字，对比度几乎不可读）；页眉深色/全屏按钮改用文字「夜间/日间」「全屏」（`☾/⛶` 在 Android 默认字体中缺字形显示方框），全屏按钮在移动端隐藏；移动端默认字号 17px；
+  - **栏高**：移动端页眉 46dp、页脚 44dp、`Main.qml` 状态条 32dp（另加安全区让距），低于 Material 默认工具栏高度；
+  - **滑动翻页**：正文区 `DragHandler`（`CanTakeOverFromAnything`，越过样式拖拽阈值后接管点按）累计 `translation` 增量，在释放时按方向判定：水平位移 ≥ max(48dp, 12% 页宽）且横向占优时左滑下一页、右滑上一页，竖向滑动不翻页。注意释放时刻 `translation` 已被清零，必须用累计增量判定（已实测）；
   - **返回键**：Android Back 以 Escape/Backspace 到达 `Page.Keys`，依层级关闭对话框→抽屉→翻页动画→隐藏工具栏，顶层才放行退出（此前直接关窗退出，抽屉开着也一样）；
   - **文件来源（SAF）**：作用域存储下按路径扫 `/sdcard/Download` 无权限，书库改走系统选择器授权：文件夹选择取 `selectedFolder` 的 tree URI（早期误用 `currentFolder`，在 Android 上恒为初始的应用私有目录，选中 Download 也扫不到书），`QDir` 经 Qt 内容引擎枚举 tree URI 得到文档 URI；单文件与文件夹条目都经 `content://` 用；
   - **content 拷贝缓存**：`content://` 书籍在解析工作线程一次性拷贝到 `files/books/` 私有缓存（按 URI+大小+修改时间指纹、保留最近 3 本）后按本地路径懒解压，避免每条目重开 Provider 流、并发打开卡顿与授权过期。Qt 文件引擎只认 DocumentsProvider 形式 URI，OEM 文件管理器自有 Provider（如 ColorOS `content://com.coloros.filemanager/root/...`）需回退到 JNI `ContentResolver.openInputStream` 拷贝（`copyContentUriViaResolver`）；
@@ -480,6 +482,8 @@ Android（Qt 6.12.1 `android_arm64_v8a` kit + NDK 29 + JDK 17，PHK110/Android 1
 - 文件管理器中选中 GBK 测试书经「打开方式」冷启动 NestRead 并正确显示（ColorOS Provider URI 走 JNI 拷贝兜底；adb shell 无权授予该 URI，故以文件管理器真实流程验证）；
 - 点按边缘翻页、中央点按隐藏/呼出工具栏、A−/A+ 改字号并重分页保持位置、夜间模式切换均正常；返回键先关抽屉、再次按退出；
 - 未覆盖：物理旋转横屏（adb 无法触发，ColorOS 忽略 `user_rotation`）、Release 签名包、多 ABI 构建。
+
+滑动翻页与栏高（Wasm headless Chrome 与 Android 真机竖/横屏实测）：左滑下一页、右滑上一页、竖滑不翻页、点按翻区仍可用；移动端栏高收薄（桌面/Wasm 非移动端不变）。DragHandler 需累计 translation 增量——释放时 translation 已清零，初版直接读 translation 不翻页，已修正。
 
 关于弹窗（三端共用同一 QML，已在桌面离屏（640×510 窗口）、Wasm（1100×800 / 500×700 / 800×360）与 Android 真机（竖屏+横屏）逐项截图验证）：
 

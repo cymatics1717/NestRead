@@ -292,6 +292,38 @@ Page {
                 }
             }
 
+            // Horizontal swipe to turn the page (touch and mouse drag).
+            // Takes over from the TapHandler past the threshold so a swipe
+            // never also registers as a tap (zone flip / chrome toggle /
+            // link activation); a plain tap is unaffected. Direction
+            // decides, regardless of where the swipe started.
+            DragHandler {
+                id: swipeHandler
+                target: null
+                grabPermissions: PointerHandler.CanTakeOverFromAnything
+                property real dragDx: 0
+                property real dragDy: 0
+                onTranslationChanged: (delta) => {
+                    dragDx += delta.x;
+                    dragDy += delta.y;
+                }
+                onActiveChanged: {
+                    if (active)
+                        return;
+                    const dx = dragDx;
+                    const dy = dragDy;
+                    dragDx = 0;
+                    dragDy = 0;
+                    const minSwipe = Math.max(48, container.width * 0.12);
+                    if (Math.abs(dx) >= minSwipe && Math.abs(dx) > Math.abs(dy) * 1.5) {
+                        if (dx < 0)
+                            page.nextPage();
+                        else
+                            page.previousPage();
+                    }
+                }
+            }
+
             WheelHandler {
                 property real lastFlipAt: 0
                 onWheel: (event) => {
@@ -473,13 +505,13 @@ Page {
                 Button {
                     text: "打开文件…"
                     Layout.fillWidth: true
-                    implicitHeight: page.compact ? 48 : implicitHeight
+                    implicitHeight: page.compact ? 44 : implicitHeight
                     onClicked: fileDialog.open()
                 }
                 Button {
                     text: "选择文件夹…"
                     Layout.fillWidth: true
-                    implicitHeight: page.compact ? 48 : implicitHeight
+                    implicitHeight: page.compact ? 44 : implicitHeight
                     onClicked: folderDialog.open()
                 }
             }
@@ -597,7 +629,7 @@ Page {
                 anchors.verticalCenter: parent.verticalCenter
                 text: "确定"
                 flat: Qt.platform.os === "android"
-                implicitHeight: page.compact ? 48 : implicitHeight
+                implicitHeight: page.compact ? 44 : implicitHeight
                 onClicked: aboutDialog.close()
             }
         }
@@ -642,7 +674,9 @@ Page {
     header: ToolBar {
         visible: page.chromeVisible || !page.compact
         // Clear of the status bar / display cutout on edge-to-edge displays.
-        topPadding: SafeArea.margins.top + 4
+        topPadding: SafeArea.margins.top
+        // Slimmer than the Material default (56dp) on mobile.
+        height: page.mobileOs ? 46 + topPadding : implicitHeight
 
         RowLayout {
             anchors.fill: parent
@@ -694,7 +728,9 @@ Page {
     footer: ToolBar {
         visible: page.chromeVisible || !page.compact
         // Clear of the gesture bar on edge-to-edge mobile displays.
-        bottomPadding: SafeArea.margins.bottom + 4
+        bottomPadding: SafeArea.margins.bottom
+        // Slimmer than Material default + 48dp buttons on mobile.
+        height: page.mobileOs ? 44 + bottomPadding : implicitHeight
 
         RowLayout {
             anchors.fill: parent
@@ -710,14 +746,14 @@ Page {
             Button {
                 text: "目录"
                 flat: true
-                implicitHeight: page.compact ? 48 : implicitHeight
+                implicitHeight: page.compact ? 44 : implicitHeight
                 Layout.preferredWidth: page.compact ? 52 : implicitWidth
                 onClicked: tocDrawer.open()
             }
             Button {
                 text: "书库"
                 flat: true
-                implicitHeight: page.compact ? 48 : implicitHeight
+                implicitHeight: page.compact ? 44 : implicitHeight
                 Layout.preferredWidth: page.compact ? 52 : implicitWidth
                 onClicked: libDrawer.open()
             }
@@ -725,14 +761,14 @@ Page {
                 visible: backEnd.renditionTitles.length > 1
                 text: "版本"
                 flat: true
-                implicitHeight: page.compact ? 48 : implicitHeight
+                implicitHeight: page.compact ? 44 : implicitHeight
                 Layout.preferredWidth: page.compact ? 52 : implicitWidth
                 onClicked: renditionDialog.open()
             }
             Button {
                 text: "‹"
                 flat: true
-                implicitHeight: page.compact ? 48 : implicitHeight
+                implicitHeight: page.compact ? 44 : implicitHeight
                 Layout.preferredWidth: page.compact ? 44 : implicitWidth
                 onClicked: page.previousPage()
             }
@@ -751,21 +787,21 @@ Page {
             Button {
                 text: "›"
                 flat: true
-                implicitHeight: page.compact ? 48 : implicitHeight
+                implicitHeight: page.compact ? 44 : implicitHeight
                 Layout.preferredWidth: page.compact ? 44 : implicitWidth
                 onClicked: page.nextPage()
             }
             Button {
                 text: "A-"
                 flat: true
-                implicitHeight: page.compact ? 48 : implicitHeight
+                implicitHeight: page.compact ? 44 : implicitHeight
                 Layout.preferredWidth: page.compact ? 42 : implicitWidth
                 onClicked: settings.fontSize = Math.max(14, settings.fontSize - 2)
             }
             Button {
                 text: "A+"
                 flat: true
-                implicitHeight: page.compact ? 48 : implicitHeight
+                implicitHeight: page.compact ? 44 : implicitHeight
                 Layout.preferredWidth: page.compact ? 42 : implicitWidth
                 onClicked: settings.fontSize = Math.min(32, settings.fontSize + 2)
             }

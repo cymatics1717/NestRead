@@ -31,6 +31,8 @@ ApplicationWindow {
         // Keep the status bar clear of the gesture bar / home indicator
         // on edge-to-edge Android 15+ displays.
         bottomPadding: SafeArea.margins.bottom
+        // Slimmer status strip on mobile (content is a single text row).
+        height: mobile ? 32 + bottomPadding : implicitHeight
         RowLayout {
             anchors.fill: parent
             anchors.leftMargin: 8
