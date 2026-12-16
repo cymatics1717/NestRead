@@ -12,6 +12,8 @@ TreeView {
     property color foreground: "#222222"
     property color highlightColor: "#2f6b9a"
     property bool dark: false
+    // Wrap long entries over a few lines (TOC); library rows stay single-line.
+    property bool wrapRows: false
     readonly property color hoverFill: Qt.rgba(highlightColor.r, highlightColor.g, highlightColor.b, 0.10)
     readonly property color currentFill: Qt.rgba(highlightColor.r, highlightColor.g, highlightColor.b, 0.16)
 
@@ -27,7 +29,7 @@ TreeView {
     delegate: Item {
         id: rowItem
         implicitWidth: treeView.width
-        implicitHeight: Math.max(treeView.rowMinHeight, label.implicitHeight * 1.5)
+        implicitHeight: Math.max(treeView.rowMinHeight, label.implicitHeight + 8)
 
         required property TreeView treeView
         required property bool isTreeNode
@@ -85,8 +87,9 @@ TreeView {
             text: model.display ?? ""
             font.pixelSize: treeView.fontPixelSize
             color: treeView.foreground
-            elide: Text.ElideMiddle
-            maximumLineCount: 1
+            wrapMode: treeView.wrapRows ? Text.WordWrap : Text.NoWrap
+            elide: Text.ElideRight
+            maximumLineCount: treeView.wrapRows ? 3 : 1
         }
 
         // One tap handler for the whole row: the indicator zone only toggles

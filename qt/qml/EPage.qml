@@ -509,6 +509,7 @@ Page {
                 foreground: page.fgColor
                 highlightColor: page.accentColor
                 dark: settings.dark
+                wrapRows: true
                 onItemSelected: (name, path) => {
                     tocDrawer.close();
                     const hashPos = String(path).indexOf('#');
