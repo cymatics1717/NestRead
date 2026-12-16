@@ -481,6 +481,13 @@ Android（Qt 6.12.1 `android_arm64_v8a` kit + NDK 29 + JDK 17，PHK110/Android 1
 - 点按边缘翻页、中央点按隐藏/呼出工具栏、A−/A+ 改字号并重分页保持位置、夜间模式切换均正常；返回键先关抽屉、再次按退出；
 - 未覆盖：物理旋转横屏（adb 无法触发，ColorOS 忽略 `user_rotation`）、Release 签名包、多 ABI 构建。
 
+关于弹窗（三端共用同一 QML，已在桌面离屏（640×510 窗口）、Wasm（1100×800 / 500×700 / 800×360）与 Android 真机（竖屏+横屏）逐项截图验证）：
+
+- 旧实现 `ScrollView + TextEdit(width: parent.width)` 把编辑器宽度绑到滚动区 contentItem（最长未折行行宽），三端都横向溢出裁切；Android Material 下横屏时弹窗按 Page 高度（扣除页眉页脚后仅 ~200dp）计算，扣掉标题/页脚/内边距后内容区为零，弹窗为空白；
+- 改为 `Flickable + Text`：Text 宽度 = 视口宽度 − 12dp（滚动条栏距），正确折行；弹窗尺寸按窗口宽高计算（经 Page 的 `winW/winH` 读取真实窗口尺寸——Popup 自己的 `Window.window` 指向弹窗自身窗口，不能用来给弹窗定尺寸），矮窗口取 94% 高、桌面上限 620dp；`onOpened` 重置滚动位置，每次从变更日志顶部打开；
+- 内容顶部新增「**NestRead** + 版本」页眉与简介、显式可读链接色 `#1976d2`（Material 默认链接色近白）、自定义「确定」页脚按钮（替代各样式下尺寸不一的标准 OK 按钮，移动端 48dp 高）；
+- 桌面端选中复制由 TextEdit 换为 Text 后不再支持鼠标选字（`Text` 无 `selectByMouse`），链接点击仍可用 `Qt.openUrlExternally`；正文颜色跟随弹窗调色板（深色系统主题可读）。
+
 ## 附录：对 QML 的接口
 
 属性：`tocModel`、`epubModel`、`bookTitle`、`bookPath`、`currentChapter`、`chapterCount`、`busy`、`serverUrl`、`baseUrl`、`libraryCount`。

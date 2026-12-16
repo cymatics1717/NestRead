@@ -9,6 +9,10 @@ Page {
 
     // Phones/portrait windows get touch-sized controls and a narrower TOC.
     readonly property bool compact: width <= 640
+    // Real window size (from the Page, whose Window is the ApplicationWindow;
+    // a Popup's own Window.window is itself and must not size it).
+    readonly property real winW: Window.window ? Window.window.width : width
+    readonly property real winH: Window.window ? Window.window.height : height
     readonly property int pad: compact ? 14 : 28
     readonly property color bgColor: settings.dark ? "#202124" : "#fff8f0"
     readonly property color fgColor: settings.dark ? "#e8e8e8" : "#222222"
@@ -532,20 +536,69 @@ Page {
         id: aboutDialog
         modal: true
         anchors.centerIn: parent
-        width: Math.min(parent.width * 0.9, 560)
-        height: parent.height * 0.7
+        // Responsive in both orientations: sized against the WINDOW (not
+        // the Page, whose height excludes header/footer): on a landscape
+        // phone the page is only ~200dp tall, and a dialog sized from it
+        // left zero height for the content once the Material Dialog
+        // subtracted its title/footer/padding.
+        width: Math.min(page.winW * (page.compact ? 0.94 : 0.9), page.compact ? 560 : 640)
+        height: Math.min(page.winH * (page.winH < 420 ? 0.94 : (page.compact ? 0.92 : 0.85)), 620)
         title: "关于"
-        standardButtons: Dialog.Ok
 
-        ScrollView {
+        // Flickable + Text sized to the viewport width. The previous
+        // ScrollView+TextEdit bound the editor width to the scroll area's
+        // content item (as wide as the longest unwrapped line), so text
+        // was clipped at both edges instead of wrapping; on Android
+        // Material the anchored ScrollView also collapsed to zero height
+        // in landscape. Reset the scroll offset on open so the dialog
+        // always starts at the top of the changelog.
+        Flickable {
+            id: aboutFlick
             anchors.fill: parent
-            TextEdit {
-                width: parent.width
-                readOnly: true
-                textFormat: TextEdit.MarkdownText
-                wrapMode: TextEdit.WordWrap
-                text: page.aboutText
+            clip: true
+            contentWidth: width
+            contentHeight: aboutBody.implicitHeight
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
+
+            Text {
+                id: aboutBody
+                // Reserve a gutter so the overlay scrollbar never covers
+                // the last character of a line.
+                width: Math.max(0, aboutFlick.width - 12)
+                textFormat: Text.MarkdownText
+                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                text: "**NestRead** " + Application.version + "\n\n"
+                      + "轻量 EPUB 阅读器（桌面 / Android / WebAssembly）\n\n---\n\n"
+                      + page.aboutText
+                // Body color follows the dialog palette (adapts to dark
+                // system themes); links get an explicit readable blue
+                // (the Material default was near-white on white).
+                linkColor: "#1976d2"
+                font.pixelSize: 15
+                lineHeight: 1.35
+                lineHeightMode: Text.ProportionalHeight
                 onLinkActivated: (link) => Qt.openUrlExternally(link)
+            }
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+        }
+
+        onOpened: {
+            aboutFlick.contentY = 0;
+            aboutFlick.contentX = 0;
+        }
+
+        footer: Item {
+            implicitHeight: aboutCloseButton.implicitHeight + 8
+            Button {
+                id: aboutCloseButton
+                anchors.right: parent.right
+                anchors.rightMargin: 4
+                anchors.verticalCenter: parent.verticalCenter
+                text: "确定"
+                flat: Qt.platform.os === "android"
+                implicitHeight: page.compact ? 48 : implicitHeight
+                onClicked: aboutDialog.close()
             }
         }
     }
