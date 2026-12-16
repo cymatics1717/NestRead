@@ -169,6 +169,12 @@ pub struct Reader {
     // Last user interaction with the chrome; the poll timer hides the
     // header/footer on desktop after a few idle seconds (Foliate behaviour).
     last_chrome_activity: Instant,
+    // Progress-slider scrubbing: chase the finger by loading chapters (or
+    // flipping pages within the current chapter) at a bounded rate.
+    scrubbing: bool,
+    scrub_target: f32,
+    scrub_last_load: Instant,
+    scrub_dir: i32,
     // Rendering
     rendered: HashMap<usize, slint::Image>,
     rendered_bytes: HashMap<usize, Arc<(u32, u32, Vec<u8>)>>,
@@ -264,6 +270,10 @@ impl Reader {
             press: None,
             fullscreen: false,
             last_chrome_activity: Instant::now(),
+            scrubbing: false,
+            scrub_target: 0.0,
+            scrub_last_load: Instant::now(),
+            scrub_dir: 0,
             rendered: HashMap::new(),
             rendered_bytes: HashMap::new(),
             rendered_bytes_key: (0, false),
@@ -290,8 +300,11 @@ impl Reader {
                 self.busy, busy, self.busy_parse, self.busy_slice, self.busy_scan
             );
             self.busy = busy;
-            ui.set_busy(busy);
         }
+        // While the progress slider is dragged the overlay would flash on
+        // every intermediate chapter load; keep the page interactive and let
+        // the chase catch up in the background.
+        ui.set_busy(busy && !self.scrubbing);
     }
 
     fn error(&self, ui: &AppWindow, msg: &str) {
@@ -596,20 +609,95 @@ impl Reader {
         self.load_page(ui, &rel);
     }
 
+    /// Chapter index for a whole-book progress value.
+    fn chapter_for(&self, progress: f32) -> usize {
+        ((progress.clamp(0.0, 1.0) * self.spines.len() as f32).floor() as usize)
+            .min(self.spines.len().saturating_sub(1))
+    }
+
+    /// Page inside the current chapter for a whole-book progress value.
+    fn page_for(&self, progress: f32) -> usize {
+        let chapter = self.chapter_for(progress);
+        let pages = self.page_count().max(1);
+        let frac = progress.clamp(0.0, 1.0) * self.spines.len() as f32 - chapter as f32;
+        (1 + ((frac.max(0.0) * pages as f32) as usize).min(pages - 1)).min(pages)
+    }
+
+    fn flip_to_page(&mut self, ui: &AppWindow, dest: usize) {
+        if dest < 1 || dest > self.page_count() || dest == self.current_page {
+            return;
+        }
+        if self.flip.is_some() {
+            self.finish_flip(ui);
+        }
+        self.start_flip(ui, dest, if dest > self.current_page { 1 } else { -1 });
+    }
+
     /// Jump to a whole-book position from the footer progress slider.
     fn seek_to(&mut self, ui: &AppWindow, progress: f32) {
         if self.spines.is_empty() {
             return;
         }
         self.chrome_activity(ui);
-        let p = progress.clamp(0.0, 1.0);
-        let index = ((p * self.spines.len() as f32).floor() as usize)
-            .min(self.spines.len() - 1);
+        self.scrubbing = false;
+        self.scrub_dir = 0;
+        self.refresh_busy(ui);
+        ui.set_page_shift(0.0);
+        ui.set_page_opacity(1.0);
+        let index = self.chapter_for(progress);
         if index == self.current_chapter {
+            // Same chapter: animate to the matching page instead of a no-op.
+            self.flip_to_page(ui, self.page_for(progress));
             return;
         }
         self.jump_to_last = false;
         self.load_page_by_index(ui, index);
+    }
+
+    fn scrub_start(&mut self, ui: &AppWindow) {
+        nlog!("scrub start");
+        self.scrubbing = true;
+        self.scrub_dir = 0;
+        // Allow the first chase step immediately.
+        self.scrub_last_load = Instant::now() - Duration::from_millis(250);
+        self.chrome_activity(ui);
+        self.refresh_busy(ui);
+    }
+
+    fn scrub_to(&mut self, ui: &AppWindow, progress: f32) {
+        self.scrub_target = progress.clamp(0.0, 1.0);
+        self.scrub_chase(ui);
+    }
+
+    /// While dragging the slider, move the reader towards the finger at a
+    /// bounded rate: real page flips inside a chapter, chapter loads across
+    /// chapters (with a short slide-in when the new page arrives).
+    fn scrub_chase(&mut self, ui: &AppWindow) {
+        if !self.scrubbing || self.busy_slice || self.spines.is_empty() {
+            return;
+        }
+        if self.scrub_last_load.elapsed() < Duration::from_millis(150) {
+            return;
+        }
+        let chapter = self.chapter_for(self.scrub_target);
+        if chapter == self.current_chapter {
+            let dest = self.page_for(self.scrub_target);
+            if dest != self.current_page {
+                self.scrub_last_load = Instant::now();
+                self.flip_to_page(ui, dest);
+            }
+            return;
+        }
+        self.scrub_last_load = Instant::now();
+        self.scrub_dir = if chapter > self.current_chapter { 1 } else { -1 };
+        if self.flip.is_some() {
+            self.finish_flip(ui);
+        }
+        // Slide the outgoing page towards the turn direction; finish_slicing
+        // animates the new page back into place.
+        ui.set_page_shift(if self.scrub_dir > 0 { 40.0 } else { -40.0 });
+        ui.set_page_opacity(0.35);
+        self.load_page_by_index(ui, chapter);
     }
 
     fn set_current_chapter(&mut self, ui: &AppWindow, chapter: usize) {
@@ -782,6 +870,11 @@ impl Reader {
         }
         self.current_page = self.current_page.clamp(1, page_count);
         self.render_current_page(ui);
+        if self.scrubbing {
+            ui.set_page_shift(0.0);
+            ui.set_page_opacity(1.0);
+            self.scrub_dir = 0;
+        }
         tlog("finish_slicing total (UI thread)", t_finish);
         self.sync_center_label(ui);
     }
@@ -1836,6 +1929,22 @@ pub fn run() {
     {
         let weak = ui.as_weak();
         let st = state.clone();
+        ui.on_scrub_start(move || {
+            let ui = weak.unwrap();
+            st.borrow_mut().scrub_start(&ui);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = state.clone();
+        ui.on_scrub_to(move |progress| {
+            let ui = weak.unwrap();
+            st.borrow_mut().scrub_to(&ui, progress);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = state.clone();
         ui.on_wheel_turn(move |next| {
             let ui = weak.unwrap();
             st.borrow_mut().wheel_turn(&ui, next);
@@ -2073,6 +2182,7 @@ pub fn run() {
                 }
             }
             st.apply_pending_metrics(&ui);
+            st.scrub_chase(&ui);
             st.maybe_autohide_chrome(&ui);
             // Re-render if the pixel scale changed (monitor move / zoom).
             let scale_bits = Reader::current_scale(&ui).to_bits();

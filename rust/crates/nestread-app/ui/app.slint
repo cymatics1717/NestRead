@@ -66,6 +66,8 @@ component ProgressSlider inherits Rectangle {
     in property <color> accent;
     in property <color> track;
     callback seek(float);
+    callback scrub(float);
+    callback scrub-start();
     property <bool> dragging: false;
     property <float> drag-value: 0;
     property <float> shown: dragging ? drag-value : min(max(value, 0), 1);
@@ -98,8 +100,11 @@ component ProgressSlider inherits Rectangle {
             if (event.kind == PointerEventKind.down) {
                 root.dragging = true;
                 root.drag-value = min(max(self.mouse-x / max(1px, self.width), 0), 1);
+                root.scrub-start();
+                root.scrub(root.drag-value);
             } else if (event.kind == PointerEventKind.move && root.dragging) {
                 root.drag-value = min(max(self.mouse-x / max(1px, self.width), 0), 1);
+                root.scrub(root.drag-value);
             } else if (event.kind == PointerEventKind.up && root.dragging) {
                 root.dragging = false;
                 root.seek(root.drag-value);
@@ -217,6 +222,9 @@ export component AppWindow inherits Window {
     // Overall position in the book (0..1), drawn as a hairline above the
     // footer controls.
     in property <float> reading-progress: 0;
+    // Fast page-turn feedback while scrubbing the progress slider.
+    in property <length> page-shift: 0px;
+    in property <float> page-opacity: 1;
     in property <bool> chrome-visible: true;
     in-out property <bool> show-toc;
     in-out property <bool> show-library;
@@ -246,6 +254,8 @@ export component AppWindow inherits Window {
     callback key-event(string) -> bool;
     callback prev-page();
     callback seek-to(float);
+    callback scrub-start();
+    callback scrub-to(float);
     callback next-page();
     callback font-inc();
     callback font-dec();
@@ -411,11 +421,14 @@ export component AppWindow inherits Window {
                 background: page-bg;
                 clip: true;
                 Image {
-                    x: page-x;
+                    x: page-x + page-shift;
                     y: 0px;
                     width: page-w;
                     height: parent.height;
                     source: page-image;
+                    opacity: page-opacity;
+                    animate x { duration: 130ms; easing: ease-out; }
+                    animate opacity { duration: 130ms; easing: ease-out; }
                 }
                 if flipping: Rectangle {
                     x: flip-forward ? page-x + page-w - flip-front-width : page-x;
@@ -520,6 +533,8 @@ export component AppWindow inherits Window {
                             value: reading-progress;
                             accent: accent;
                             track: accent.with-alpha(0.20);
+                            scrub-start => { root.scrub-start(); }
+                            scrub(p) => { root.scrub-to(p); }
                             seek(p) => { root.seek-to(p); }
                         }
                     }

@@ -12,6 +12,8 @@ Item {
         ? dragValue
         : Math.min(1, Math.max(0, value))
     signal seek(real v)
+    signal scrubStarted()
+    signal scrubMoved(real v)
     implicitHeight: 14
 
     Rectangle {
@@ -44,8 +46,17 @@ Item {
         function clamped(x) {
             return width > 0 ? Math.min(1, Math.max(0, x / width)) : 0;
         }
-        onPressed: (mouse) => { root.dragValue = clamped(mouse.x); }
-        onPositionChanged: (mouse) => { if (pressed) root.dragValue = clamped(mouse.x); }
+        onPressed: (mouse) => {
+            root.dragValue = clamped(mouse.x);
+            root.scrubStarted();
+            root.scrubMoved(root.dragValue);
+        }
+        onPositionChanged: (mouse) => {
+            if (pressed) {
+                root.dragValue = clamped(mouse.x);
+                root.scrubMoved(root.dragValue);
+            }
+        }
         onReleased: root.seek(root.dragValue)
     }
 }

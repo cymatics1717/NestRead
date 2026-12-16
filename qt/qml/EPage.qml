@@ -46,6 +46,11 @@ Page {
     property string pendingAnchor: ""
     property bool chromeVisible: true // hideable bars (centre tap / idle on desktop)
     property double lastChromeActivity: Date.now()
+    // Fast page-turn feedback while scrubbing the footer progress slider.
+    property bool scrubbing: false
+    property real scrubTarget: 0
+    property real pageShift: 0
+    property real pageOpacity: 1
     property string aboutText: ""
 
     title: backEnd.bookTitle
@@ -189,6 +194,66 @@ Page {
         page.lastChromeActivity = Date.now();
     }
 
+    function seekTo(v) {
+        page.scrubbing = false;
+        scrubTimer.stop();
+        page.pageShift = 0;
+        page.pageOpacity = 1;
+        if (backEnd.chapterCount <= 0)
+            return;
+        const chapter = Math.min(backEnd.chapterCount - 1, Math.floor(v * backEnd.chapterCount));
+        if (chapter === backEnd.currentChapter) {
+            const pages = Math.max(1, page.pageCount);
+            const frac = v * backEnd.chapterCount - chapter;
+            const dest = Math.min(pages, 1 + Math.floor(Math.max(0, frac) * pages));
+            if (dest !== page.currentPage) {
+                if (page.flipping)
+                    page.finishFlip();
+                page.startFlip(dest, dest > page.currentPage ? 1 : -1);
+            }
+            return;
+        }
+        backEnd.loadPageByIndex(chapter);
+    }
+
+    // While dragging, chase the finger: real flips inside the current
+    // chapter, chapter loads across chapters, at most every 150 ms and only
+    // when the backend is not already slicing.
+    function scrubStep() {
+        if (!page.scrubbing || backEnd.chapterCount <= 0) {
+            scrubTimer.stop();
+            return;
+        }
+        if (backEnd.busy) {
+            scrubTimer.start();
+            return;
+        }
+        const chapter = Math.min(backEnd.chapterCount - 1, Math.floor(page.scrubTarget * backEnd.chapterCount));
+        if (chapter === backEnd.currentChapter) {
+            const pages = Math.max(1, page.pageCount);
+            const frac = page.scrubTarget * backEnd.chapterCount - chapter;
+            const dest = Math.min(pages, 1 + Math.floor(Math.max(0, frac) * pages));
+            if (dest !== page.currentPage) {
+                if (page.flipping)
+                    page.finishFlip();
+                page.startFlip(dest, dest > page.currentPage ? 1 : -1);
+            }
+            scrubTimer.start();
+            return;
+        }
+        page.pageShift = chapter > backEnd.currentChapter ? 40 : -40;
+        page.pageOpacity = 0.35;
+        backEnd.loadPageByIndex(chapter);
+        scrubTimer.start();
+    }
+
+    Timer {
+        id: scrubTimer
+        interval: 150
+        repeat: false
+        onTriggered: page.scrubStep()
+    }
+
     // Poll-based idle check (mirrors the Rust implementation): hiding never
     // changes the layout height because the header/footer Items keep theirs.
     Timer {
@@ -281,8 +346,11 @@ Page {
         Text {
             id: bookText
             objectName: "bookText"
-            x: page.textX
+            x: page.textX + page.pageShift
             width: page.textWidth
+            opacity: page.pageOpacity
+            Behavior on x { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
+            Behavior on opacity { NumberAnimation { duration: 130 } }
             height: container.height
             clip: true
             color: page.fgColor
@@ -612,7 +680,7 @@ Page {
     // Non-interactive while parsing/unzipping in the background thread.
     Item {
         anchors.fill: parent
-        visible: backEnd.busy
+        visible: backEnd.busy && !page.scrubbing
         enabled: visible
         z: 10
 
@@ -940,12 +1008,18 @@ Page {
                         Layout.preferredHeight: 14
                         value: page.readingProgress
                         accentColor: page.accentColor
+                        onScrubStarted: {
+                            page.scrubbing = true;
+                            scrubTimer.stop();
+                            page.chromeActivity();
+                        }
+                        onScrubMoved: (v) => {
+                            page.scrubTarget = v;
+                            if (!scrubTimer.running)
+                                scrubTimer.start();
+                        }
                         onSeek: (v) => {
-                            if (backEnd.chapterCount > 0) {
-                                const idx = Math.min(backEnd.chapterCount - 1,
-                                                     Math.floor(v * backEnd.chapterCount));
-                                backEnd.loadPageByIndex(idx);
-                            }
+                            page.seekTo(v);
                             page.chromeActivity();
                         }
                     }
@@ -1058,6 +1132,10 @@ Page {
             }
             page.currentPage = Math.max(1, Math.min(page.currentPage, page.pageCount));
             page.updatePageText();
+            if (page.scrubbing) {
+                page.pageShift = 0;
+                page.pageOpacity = 1;
+            }
         }
         function onFileLoaded(title) {
             page.suppressRenditionPicker = false;
