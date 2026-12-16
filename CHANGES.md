@@ -1,3 +1,5 @@
+**简体中文** | [English](CHANGES.en.md)
+
 
 ## 0.2.0
 

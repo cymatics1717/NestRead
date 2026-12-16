@@ -1,3 +1,5 @@
+**简体中文** | [English](TECH_DESIGN.en.md)
+
 # og — EPUB 阅读器技术设计
 
 版本：0.2.0  

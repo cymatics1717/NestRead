@@ -1,0 +1,58 @@
+[简体中文](CHANGES.md) | **English**
+
+## 0.2.0
+
+* Performance: decompression/parsing/library scans moved to worker threads with caching for repeat opens; style injection is now byte-level insertion (no more per-page DOM parsing).
+* Cross-platform: removed all hard-coded `C:/ebook` developer-machine paths; added Android deployment settings.
+* Storage: EPUBs now use a lazy-decompression in-memory virtual layer (entry index + on-demand decompression + LRU caches) instead of a disk extraction cache; images are served via `epub://` resource provider/network interceptor, consistently across platforms with no disk-write permission required.
+* Mobile: narrow-screen touch layout (large buttons, edge-tap paging, center-tap toolbar toggle), removed the infinite breathing animation, file opening via `FileDialog`.
+* Fixes: EPUB3 nav resolved via `properties="nav"`, EPUB2 NCX via `spine@toc` (the old code guessed by id="ncx" and had an `if(true||...)` dead branch); HTTP preview uses a single catch-all handler (no more hard-coded 5-level routes, path traversal intercepted); empty spines/versions no longer crash; paging past the first/last page no longer wraps around.
+* Experience: remembers the last book and each book's reading chapter, font size and dark mode; the bottom toolbar shows chapter and page numbers; open/parse failures are reported in a dialog.
+* Overlong-chapter pagination: chapters are measured and sliced to the real viewport width and font size, rendering only the current screen (C++ background slicing, including image scaling, table/long-paragraph re-splitting and anchor-to-page mapping) instead of one giant texture for the whole chapter; changing font size, rotating or resizing re-paginates while keeping position.
+* WebAssembly: bundled CJK font fallback (previously no CJK font existed, so Chinese rendered as tofu boxes); books are read into memory once and then parsed/paginated, fixing the `invalid handle` crash when worker threads reopened `weblocalfile:` files; Asyncify enabled so picked files can be read in the browser; the local preview server disables itself on this platform.
+* Encodings: chapters and TOC/metadata are decoded per their declarations, with new GBK and Big5 (Simplified/Traditional) support — such books previously showed garbled Chinese.
+* About dialog: fixed horizontal-overflow clipping on all three platforms and the blank content in Android landscape (ScrollView/TextEdit width binding and page-height-based dialog sizing); now wraps at the viewport width, sizes to the window, opens scrolled to the top, and adds an app-name/version header and a “确定” button; link colors are readable on the light dialog.
+* Reading gestures: horizontal swipe paging added (touch and mouse drag; vertical swipes don't misfire, tap paging and link taps unaffected); top and bottom bars slimmed on mobile (status strip 32dp, footer 44dp, header 46dp, plus safe-area insets).
+* Android: production package name `com.nestwhile.nestread` with an app icon and pinned min/target SDK (28/36); fixed non-fullscreen window, compact-footer overflow (A−/A+ unreachable), toolbar contrast, `☾/⛶` tofu glyphs, Back exiting the app with a drawer open, and invisible white-on-white status icons; library folder selection now uses `selectedFolder` (previously selecting Download still scanned nothing); `content://` books (picker / Open-with) are copied to a private cache in the background for reading, and EPUBs can be opened directly from a file manager's “Open with”. The full reading flow is verified on a real Android 16 device.
+
+## 0.1 features
+[GFM]-style checklist, ☐☒☑
+
+* [ ] ☑ EPUB 2.0 and EPUB 3.0 TOC parsing.
+* [ ] ☑ [Qt HTTP Server]. Local browser preview for every page.
+* [ ] ☑ EPUB with multiple renditions [multiple-rendition].
+* [ ] ☑ Windows/Linux/macOS, lightweight, no extra browser engine.
+* [x] ☒ ~~PDF, MOBI, AZW3 support~~
+
+---
+* [ ] ☑ UI: paging effects, animation transitions, mouse and keyboard interaction
+* [ ] ☑ UI: page background, breathing-light effect
+* [x] ☒ UI: ~~adaptive image sizing~~
+
+
+## Notes
+---
+- Qt's `Text` component supports RichText as an HTML4 subset, so HTML5 elements like `<svg>` are unsupported.
+- Fully decompressing large books can be slow; consider parsing/loading only the specified chapter file, and preloading adjacent chapters — this can greatly improve the reader's open experience. [ref-urls]
+---
+
+## Extras
+
+### EPUB 3 ebook resources
+Sample files: [epub3-samples]
+
+### Qt text rendering
+---------------------------------------
+
+- Qt rich-text support, an HTML4 subset: [Text.RichText]
+- Qt Markdown support (CommonMark + GitHub): [Text.MarkdownText]
+
+
+[multiple-rendition]: https://www.w3.org/TR/epub-multi-rend-11/#container
+[epub3-samples]: https://idpf.github.io/epub3-samples/30/samples.html
+[1]: https://www.qt.io
+[Text.RichText]: https://doc.qt.io/qt-6/richtext-html-subset.html
+[Text.MarkdownText]: https://doc.qt.io/qt-6/qml-qtquick-text.html#textFormat-prop
+[GFM]: https://github.github.com/gfm/#task-list-items-extension-
+[ref-urls]: https://tech.qimao.com/qian-xi-epub-ge-shi-ji-jie-xi-she-ji/
+[Qt HTTP Server]: https://www.qt.io/blog/2019/02/01/qhttpserver-routing-api
