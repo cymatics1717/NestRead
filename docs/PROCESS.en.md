@@ -108,6 +108,36 @@ The Rust About dialog previously stripped Markdown to plain text. It now parses 
 - `cargo test` green (11 core + 5 integration + 1 app);
 - Qt desktop build, Qt Android build (Gradle needs `JAVA_HOME` pointing at JDK 17) and the Rust Android APK (`rust/android/package-apk.sh`) all pass. No Android device is connected right now, so there was no on-device regression pass.
 
+## 10. Android page-turn freeze (cosmic-text font panic)
+
+**Symptom**: on Android, opening 《赢回专注力》 and paging into a chapter left the UI completely unresponsive; after the first fix it no longer froze, but the app fell back to an empty reader page (looked like it exited).
+
+**Diagnosis**: a diagnostic Android build temporarily forced `NESTREAD_TIMING` on and added `[nestread]` logs (book switch, slicing, rendering, lock waits, a 1 s heartbeat, the three busy markers). The reproduction showed:
+
+```
+slice worker locked gen=4
+thread '<unnamed>' panicked at cosmic-text .../shape.rs:275:33:
+no default font found
+tick busy=true flip=false page=6/8 chapter=9/24 ...
+```
+
+After the slicing worker panicked it never sent `SliceDone`, so `busy_slice` stayed true forever and the busy overlay covered the whole UI.
+
+**Root cause**: cosmic-text's font matching (`Attrs::matches`) filters by style/stretch only; when the match list is empty, shaping panics at `expect("no default font found")`.
+
+1. First layer: the generic font families were set to `Noto Sans Mono`, which Android never loaded → monospace text triggered it.
+2. Second layer: the database had no italic face at all (Android loaded regular weights only), so italic runs requesting `Style::Italic` hit it again; this time on the UI thread while rendering the current page, after which the Android backend restarted the UI as an empty page.
+
+**Fixes**:
+
+- Resolve the sans/mono/serif generic families to families that actually exist in the database at startup (unit-tested);
+- Load monospace and italic system fonts on Android; degrade italic requests to normal when no italic face exists;
+- Wrap the parse/slice workers in `catch_unwind`: a panic becomes a `SliceFailed` event that clears the busy state and shows an error; the UI ignores mutex poisoning when locking the engine.
+
+**Verification**: the user re-tested on the PHK110 and confirmed it is OK (no freeze/exit); `cargo test` green with 13 core + 5 integration + 1 app test; Qt desktop and Rust Android APK builds pass.
+
+**Lessons**: a worker panic must always clear the busy state; font-matching failures can come from style, not just family.
+
 ## Appendix: pre-commit checks
 
 - `cargo test --manifest-path rust/Cargo.toml`

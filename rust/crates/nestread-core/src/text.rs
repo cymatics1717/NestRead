@@ -138,9 +138,37 @@ pub struct TextEngine {
     /// metrics/size/text are reset on every use.
     buffer: Buffer,
     cache: SwashCache,
+    /// Whether the font database has an italic face. cosmic-text's matcher
+    /// filters by style (not family) and panics when nothing matches, so an
+    /// italic request must degrade to normal when no italic face exists
+    /// (Android loads only regular system fonts; Wasm/iOS embed a regular
+    /// CJK fallback).
+    italic_ok: bool,
 }
 
-fn attrs_for(style: &RunStyle, base_size: f32, line_height: f32) -> Attrs<'static> {
+fn font_system_has_italic(db: &fontdb::Database) -> bool {
+    db.faces().any(|f| f.style == fontdb::Style::Italic)
+}
+
+fn has_family(db: &fontdb::Database, name: &str) -> bool {
+    db.faces().any(|f| f.families.iter().any(|(family, _)| family == name))
+}
+
+/// Pick the first family that the database actually knows, so a generic
+/// family never resolves to an empty match list.
+fn resolve_family<'a>(db: &fontdb::Database, preferred: &'a str, fallbacks: &[&'a str]) -> &'a str {
+    if has_family(db, preferred) {
+        return preferred;
+    }
+    for family in fallbacks {
+        if has_family(db, family) {
+            return family;
+        }
+    }
+    preferred
+}
+
+fn attrs_for(style: &RunStyle, base_size: f32, line_height: f32, italic_ok: bool) -> Attrs<'static> {
     let family = if style.mono {
         Family::Monospace
     } else {
@@ -149,7 +177,7 @@ fn attrs_for(style: &RunStyle, base_size: f32, line_height: f32) -> Attrs<'stati
     let mut a = Attrs::new()
         .family(family)
         .weight(if style.bold { Weight::BOLD } else { Weight::NORMAL })
-        .style(if style.italic {
+        .style(if style.italic && italic_ok {
             Style::Italic
         } else {
             Style::Normal
@@ -183,16 +211,34 @@ impl TextEngine {
             "/system/fonts/Roboto-Regular.ttf",
             "/system/fonts/DroidSans.ttf",
             "/system/fonts/NotoSans-Regular.ttf",
+            "/system/fonts/DroidSansMono.ttf",
+            "/system/fonts/CutiveMono.ttf",
+            "/system/fonts/SourceSansPro-Italic.ttf",
+            "/system/fonts/SourceSansPro-BoldItalic.ttf",
+            "/system/fonts/NotoSerif-Italic.ttf",
         ] {
             let _ = db.load_font_file(path);
         }
         for d in extra {
             db.load_font_source(fontdb::Source::Binary(std::sync::Arc::new((*d).to_vec())));
         }
-        db.set_monospace_family("Noto Sans Mono");
-        db.set_sans_serif_family("Noto Sans");
-        db.set_serif_family("Noto Serif");
+        // Never point a generic family at a font that isn't in the database:
+        // cosmic-text then builds an empty fallback iterator and panics with
+        // "no default font found" while shaping (seen on Android for
+        // monospace runs, since "Noto Sans Mono" is not a system font).
+        let sans = resolve_family(&db, "Noto Sans", &["Droid Sans", "DejaVu Sans", "Droid Sans Fallback"]).to_string();
+        let mono = resolve_family(
+            &db,
+            "Noto Sans Mono",
+            &["Droid Sans Mono", "Cutive Mono", "DejaVu Sans Mono", "Droid Sans Fallback"],
+        )
+        .to_string();
+        let serif = resolve_family(&db, "Noto Serif", &["DejaVu Serif", "Droid Sans Fallback"]).to_string();
+        db.set_monospace_family(mono);
+        db.set_sans_serif_family(sans);
+        db.set_serif_family(serif);
         let locale = std::env::var("LANG").unwrap_or_else(|_| "en-US".to_string());
+        let italic_ok = font_system_has_italic(&db);
         let mut font_system =
             FontSystem::new_with_locale_and_db_and_fallback(locale, db, AppFallback);
         let buffer = Buffer::new(&mut font_system, Metrics::new(14.0, 20.0));
@@ -200,6 +246,7 @@ impl TextEngine {
             font_system,
             buffer,
             cache: SwashCache::new(),
+            italic_ok,
         }
     }
 
@@ -250,13 +297,14 @@ impl TextEngine {
         }
 
         let mut lines: Vec<ShapedLine> = Vec::new();
+        let italic_ok = self.italic_ok;
         {
             let Self { font_system, buffer, .. } = self;
             let mut borrowed = buffer.borrow_with(font_system);
             borrowed.set_metrics(Metrics::new(base_size, line_height));
             borrowed.set_size(Some(width.max(1.0)), None);
             borrowed.set_rich_text(
-                runs.iter().map(|(t, s)| (t.as_str(), attrs_for(s, base_size, line_height))),
+                runs.iter().map(|(t, s)| (t.as_str(), attrs_for(s, base_size, line_height, italic_ok))),
                 &Attrs::new(),
                 Shaping::Advanced,
                 Some(align.to_cosmic()),
@@ -350,14 +398,15 @@ impl TextEngine {
         if fragments.is_empty() {
             return;
         }
-        let Self { font_system, buffer, cache } = self;
+        let italic_ok = self.italic_ok;
+        let Self { font_system, buffer, cache, .. } = self;
         let mut borrowed = buffer.borrow_with(font_system);
         borrowed.set_metrics(Metrics::new(base_size, line_height));
         borrowed.set_size(Some(width.max(1.0)), None);
         borrowed.set_rich_text(
             fragments
                 .iter()
-                .map(|(t, s)| (t.as_str(), attrs_for(s, base_size, line_height))),
+                .map(|(t, s)| (t.as_str(), attrs_for(s, base_size, line_height, italic_ok))),
             &Attrs::new(),
             Shaping::Advanced,
             Some(Align::Left),
@@ -378,6 +427,25 @@ impl Default for TextEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn italic_request_degrades_without_italic_face() {
+        let italic = RunStyle { italic: true, ..Default::default() };
+        let plain = attrs_for(&italic, 20.0, 28.0, false);
+        assert_eq!(plain.style, Style::Normal);
+        let fancy = attrs_for(&italic, 20.0, 28.0, true);
+        assert_eq!(fancy.style, Style::Italic);
+    }
+
+    #[test]
+    fn resolve_family_falls_back_to_loaded_font() {
+        let mut db = fontdb::Database::new();
+        db.load_font_source(fontdb::Source::Binary(std::sync::Arc::new(
+            include_bytes!("../../../fonts/DroidSansFallbackFull.ttf").to_vec(),
+        )));
+        let picked = resolve_family(&db, "Noto Sans Mono", &["Droid Sans Mono", "Droid Sans Fallback"]);
+        assert_eq!(picked, "Droid Sans Fallback");
+    }
 
     #[test]
     fn shapes_cjk_and_latin() {

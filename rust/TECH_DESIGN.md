@@ -126,6 +126,8 @@ CSS 子集：解析内嵌 `<style>` 与链接样式表（相对章节目录经 s
 
 全应用共享一个 `Arc<Mutex<TextEngine>>`（FontSystem + SwashCache）。`shape_paragraph` 以样式 spans 调 `Buffer::set_rich_text`，按字号缩放逐 span 设置 `CacheMetrics`，产物为视觉行：每行含片段（文本/样式/相对 x/宽度）、行顶、行高与段落字节范围。空段落回一行空白行高。
 
+字体匹配的防护：cosmic-text 的 `Attrs::matches` 只按 style/stretch 过滤（不看 family），一旦匹配列表为空，塑形处以 `expect("no default font found")` panic。因此（1）通用族（sans/mono/serif）在启动时解析为字体库中实际存在的族，绝不指向未加载的字体；（2）Android 额外加载 `/system/fonts` 下的等宽与斜体文件；（3）字体库没有任何斜体 face 时，斜体请求降级为常规样式（宁可不倾斜也不 panic）。即便如此，解析/分页工作线程仍用 `catch_unwind` 包裹：panic 转为 `SliceFailed` 事件，由 UI 清理 busy 并提示错误，绝不把忙碌遮罩永久留下；UI 侧取引擎锁时忽略 mutex 中毒。
+
 ### 7.3 行级装页（`layout::Pager`）
 
 段落逐行放置：页内剩余高度不足以放下一行则换页（单行超页高时整行放置并接受裁剪，与旧版极端单元策略一致）；页首丢弃段前边距，段后边距计入游标。图片：按 `min(页宽/自然宽, 页高/自然高, 1)` 缩放、水平居中，放不下换页。分隔线占 1em。表格：列等宽（colspan 合并列宽），单元格递归流式布局（无页高限制），行高取最大单元格高，整行放不下换页（单行超页高整行放置，与旧版接受的限制一致），表头底纹+边框绘制。锚点随行放置记录页码；链接片段随行生成矩形（逻辑坐标）。
@@ -164,7 +166,7 @@ Linux 桌面启用客户端装饰（`no-frame` + `WindowMoveArea` 拖动 + 自�
 - 滚轮（TouchArea 的 `scroll-event`，窗口级回调在 Slint 1.19 不存在）：180ms 节流，方向同旧版；
 - 键盘（FocusScope `capture-key-pressed`，forward-focus 到窗口）：←↑PgUp/→↓PgDn/Space 翻页、Home/End、F 全屏、C/B 抽屉、O 打开、+/- 字号、Q 退出、Esc/Backspace 分层关闭（错误>关于>版本>目录>书库>翻页动画>紧凑工具栏>未处理）。特殊键以 Slint 私用码传入（ESC `\u{1b}`、方向键 `\u{F700}` 起、Home/End/PgUp/PgDn `\u{F729}`/`\u{F72B}`/`\u{F72C}`/`\u{F72D}`）；
 - 悬停（桌面非紧凑）：移动时命中链接显示指针光标与 220px 提示框（3000ms 语义简化为移出即隐）；
-- 翻页动画近似：目标页立即成为底图（与旧版“动画开始即切页”一致），旧页图像以铰链侧收缩（前半程 cos 收缩、后半程不可见）+ 0.28·sin 阴影模拟翻叶，500ms；动画中锁输入，重分页/锚点跳转/ Esc 立即终止；
+- 翻页动画近似：目标页立即成为底图（与旧版“动画开始即切页”一致），旧页图像以铰链侧收缩（前半程 cos 收缩、后半程不可见）+ 0.28·sin 阴影模拟翻叶，300ms；动画可打断——新的翻页请求立即结束当前动画并继续下一页（快速连点不丢输入），重分页/锚点跳转/ Esc 也立即终止；
 - 抽屉/对话框：目录与书库为左右滑出面板（目录每次打开展开至深度 2，书库不自动展开；父行点按=展开+选中、指示区点按=仅展开；遮罩点击关闭），错误/版本/关于为居中模态层（尺寸规则继承旧版：关于按窗口宽高百分比并钳制）；忙碌遮罩阻塞输入。About 内容由 pulldown-cmark 以 GFM 选项解析后转换为 StyledText 子集（标题转粗体段落、表格转分隔行、任务列表保留 `[ ]`/`[x]`、删除线/链接/行内代码原生支持、图片与脚注降级为纯文本），解析失败才回退纯文本；链接点击经 `about-link` 回调走系统浏览器。
 
 ## 10. 线程、代次与生命周期
@@ -218,7 +220,7 @@ JSON 文件（`dirs::config_dir()/nestread/settings.json`；无配置目录时�
 
 本轮（Rust 重写落地时）：
 
-- 单元与集成测试：`cargo test` 11 单元 + 5 集成全绿——集成覆盖 EPUB3 nav 嵌套目录与锚点链接、EPUB2 NCX、双 rendition 标题消歧与预览端点（根别名内容、版本计数、版本切换动作、404）、40 段章节逐页贴合与脚注锚点、CJK 塑形宽度、书库扫描深度/排序/空目录剪枝、面板 HTML 生成；
+- 单元与集成测试：`cargo test` 13 单元 + 5 集成全绿——集成覆盖 EPUB3 nav 嵌套目录与锚点链接、EPUB2 NCX、双 rendition 标题消歧与预览端点（根别名内容、版本计数、版本切换动作、404）、40 段章节逐页贴合与脚注锚点、CJK 塑形宽度、书库扫描深度/排序/空目录剪枝、面板 HTML 生成；
 - 桌面运行时：debug/release 均以合成书实际启动开书并经 HTTP 预览读取当前章（注入侧边栏/工具栏、`<base>`、版本端点递增正确）；启动时曾修复书库扫描对多字节文件名的字节切片 panic（已补回归：扫描含中文名文件不崩溃）；
 - Android：`aarch64-linux-android` check 与 cdylib 链接通过，`nm -D` 确认导出 `android_main`；手工打包 APK（aapt2 link + d8 Slint 后端 Java 类 + zipalign + apksigner 调试签名）安装到 PHK110（Android 16、1240×2772）真机验证：冷启动主界面、VIEW 意图打开测试书（JNI 读字节路径）、点按翻页、目录/书库抽屉（遮罩点击关闭）、夜间模式切换均正常；期间修复真机暴露的问题——`.so` 缺失 `__hash_memory` 符号无法 dlopen（已加兼容垫片）、窗口宽度声明覆盖后端逻辑尺寸致布局裁剪（已去掉 .slint 宽度声明，桌面初始尺寸改由 Rust 设置）、Android 无 CJK/拉丁字体回退致豆腐块（显式加载 `/system/fonts` 字体文件 + 自定义 Fallback 链 + Slint 编译期导入内嵌字体）；
 - Wasm：`cargo build --target wasm32-unknown-unknown --lib` + `wasm-bindgen --target web` 打包成功；启动期 panic（`SystemTime::now` 未实现、`visible` 未设）已修复并经检查点日志确认到达 run loop；无头 Chrome/Firefox 均无法运行 winit-web 事件循环（10 行最小示例同样无画布），故浏览器内画面/交互未在此环境验证；
@@ -228,4 +230,4 @@ JSON 文件（`dirs::config_dir()/nestread/settings.json`；无配置目录时�
 
 属性（Rust → UI）：`dark`、`bookTitle`、`serverUrl`、`busy`、`centerLabel`（含章节/页码）、`readingProgress`（整书进度 0–1）、`isMobile`、`safeTop/safeBottom`、`tocFontSize`、`tocRows/libraryRows`（扁平化行：标题/路径/深度/是否有子/已展开）、`libraryCount`、`renditionTitles`、`currentRendition`、`chromeVisible`、`showToc/showLibrary/showRenditionDialog/showErrorDialog/showAboutDialog`、`errorText`、`aboutText`、`pageImage/flipFrontImage/flipping/flipForward/flipFrontWidth/flipShadeOpacity`、`linkHovered/linkTooltip/linkTipX/linkTipY`、`compact`（out，供 Rust 计算标签与手势）。
 
-回调（UI → Rust）：`metrics-changed(w,h)`、`page-press/release/move(x,y)`、`wheel-turn(next)`、`key-event(text)->bool`、`prev-page/next-page`、`font-inc/dec`、`toggle-dark/fullscreen`、`toggle-toc/library`、`open-about/renditions`、`rendition-chosen(i)`、`open-file/folder`、`server-clicked`、`toc-toggle(i)/toc-activate(link)`、`library-toggle(i)/library-activate(path)`。
+回调（UI → Rust）：`metrics-changed(w,h)`、`page-press/release/move(x,y)`、`wheel-turn(next)`、`key-event(text)->bool`、`prev-page/next-page`、`seek-to(p)`、`chrome-activity()`、`font-inc/dec`、`toggle-dark/fullscreen`、`toggle-toc/library`、`open-about/renditions`、`rendition-chosen(i)`、`open-file/folder`、`server-clicked`、`toc-toggle(i)/toc-activate(link)`、`library-toggle(i)/library-activate(path)`。

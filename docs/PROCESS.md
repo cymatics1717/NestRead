@@ -115,6 +115,36 @@
 - `cargo test` 全绿（核心 11 + 集成 5 + 应用 1）；
 - Qt 桌面构建、Qt Android 构建（Gradle 需 `JAVA_HOME` 指向 JDK 17）、Rust Android APK 打包（`rust/android/package-apk.sh`）均通过。当前无 Android 设备连接，未做真机回归。
 
+## 10. Android 翻页冻结（cosmic-text 字体 panic）
+
+**症状**：在 Android 上打开《赢回专注力》翻到某章后界面完全无响应；加上第一层修复后不再卡住，但应用退回空阅读页（表现为退出）。
+
+**定位**：给 Android 诊断构建临时强制打开 `NESTREAD_TIMING`，并新增 `[nestread]` 日志（切书、分页、渲染、锁等待、每秒心跳、busy 三标记）。复现日志显示：
+
+```
+slice worker locked gen=4
+thread '<unnamed>' panicked at cosmic-text .../shape.rs:275:33:
+no default font found
+tick busy=true flip=false page=6/8 chapter=9/24 ...
+```
+
+分页工作线程 panic 后永远不会发回 `SliceDone`，`busy_slice` 永久为 true，忙碌遮罩挡住整个界面。
+
+**根因**：cosmic-text 的字体匹配（`Attrs::matches`）只按 style/stretch 过滤，匹配列表为空时塑形处以 `expect("no default font found")` panic。
+
+1. 第一层：通用字体族被设为 `Noto Sans Mono`，但 Android 并未加载该族 → 等宽文本触发；
+2. 第二层：字体库没有任何斜体 face（Android 只加载常规字重），书中的斜体 run 请求 `Style::Italic` → 再次触发；这次发生在 UI 线程渲染当前页时，Android 后端随后重启出空界面。
+
+**修复**：
+
+- 启动时把 sans/mono/serif 通用族解析为字体库中实际存在的族（带单元测试）；
+- Android 额外加载等宽与斜体系统字体；没有斜体 face 时把斜体降级为常规样式；
+- 解析/分页 worker 用 `catch_unwind` 包裹：panic → `SliceFailed` → 清理 busy 并弹出错误提示；UI 取引擎锁时忽略 mutex 中毒。
+
+**验证**：PHK110 上用户复测通过（不再冻结/退出）；`cargo test` 核心 13 + 集成 5 + 应用 1 全绿；Qt 桌面与 Rust Android APK 构建通过。
+
+**教训**：worker panic 必须总能清掉 busy；字体匹配失败可能来自 style 而不只是 family。
+
 ## 附：关键提交前检查
 
 - `cargo test --manifest-path rust/Cargo.toml`（核心 + 应用测试）

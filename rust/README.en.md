@@ -29,6 +29,34 @@ cargo build --release
 
 The Android build is verified on a real device (PHK110 / Android 16): the cdylib (exporting `android_main`) is packaged manually with aapt2/d8/apksigner — bundle it as `lib/arm64-v8a/libnestread_app.so`, dex the Slint backend's generated Java classes, and use [`android/`](android/) (package `com.nestwhile.nestread`, minSdk 28, INTERNET only, EPUB "Open with" filters). Cold start, VIEW-intent open, SAF file/folder pickers (library scan via DocumentsContract), page turns, drawers and dark mode all work on device. Needs JDK 17 (`javac` for the Slint Android backend build script) and the NDK clang as linker — see the Chinese README for the exact environment snippet.
 
+
+### Android testing
+
+With USB debugging enabled and the device visible in `adb devices` (SDK/NDK and JDK 17 ready):
+
+```bash
+bash rust/android/package-apk.sh install   # build + adb install -r
+bash rust/android/package-apk.sh           # build only; prints the signed APK path
+adb shell monkey -p com.nestwhile.nestread -c android.intent.category.LAUNCHER 1
+adb logcat -s AndroidRuntime:E RustStdoutStderr:V   # crashes / panics
+```
+
+Push a test book and open it via “Menu → Library → Open file…”, or test a cold VIEW intent (URI read grant included):
+
+```bash
+adb push /tmp/big1.epub /sdcard/Download/
+adb shell am start -n com.nestwhile.nestread/.BookPickerActivity \
+  -a android.intent.action.VIEW \
+  -d "content://com.android.externalstorage.documents/document/primary%3ADownload%2Fbig1.epub" \
+  -t application/epub+zip -g
+```
+
+`file:///sdcard/...` is normally unreadable under scoped storage; prefer `content://` or the in-app picker.
+
+Regression checklist: cold start, open book, page turn/swipe, centre-tap chrome toggle, TOC/library drawers, folder scan, dark mode, rotation, layered Back handling, A−/A+ font size.
+
+Note: the Rust APK uses `versionCode=30000` while the Qt APK uses `200`; switching from Rust back to Qt requires `adb uninstall com.nestwhile.nestread` (`adb install -r` reports a version downgrade).
+
 ## WebAssembly
 
 ```bash

@@ -117,8 +117,10 @@ Page {
         backEnd.openBook(String(path), savedChapter(path));
     }
     function nextPage() {
+        // Interruptible flip: finish the running animation and start the
+        // next turn immediately so fast repeated taps keep advancing.
         if (page.flipping)
-            return;
+            page.finishFlip();
         if (page.currentPage < page.pageCount) {
             page.startFlip(page.currentPage + 1, 1);
         } else if (backEnd.currentChapter + 1 < backEnd.chapterCount) {
@@ -127,7 +129,7 @@ Page {
     }
     function previousPage() {
         if (page.flipping)
-            return;
+            page.finishFlip();
         if (page.currentPage > 1) {
             page.startFlip(page.currentPage - 1, -1);
         } else if (backEnd.currentChapter > 0) {
@@ -440,7 +442,7 @@ Page {
                 id: flipAnim
                 target: flipLayer
                 property: "flipAngle"
-                duration: 500
+                duration: 300
                 easing.type: Easing.InOutQuad
                 onStopped: page.finishFlip()
             }

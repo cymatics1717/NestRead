@@ -45,6 +45,48 @@ cargo build --manifest-path rust/Cargo.toml --target aarch64-linux-android -p ne
 
 注意：Android 的 SAF 文件/文件夹选择器已接通（「打开文件…」经系统文档选择器读入内存打开；「选择文件夹…」经 DocumentsContract 树扫描填充书库，点选条目经拷贝缓存打开）；VIEW 冷启动同样经 ContentResolver 读入。安全区让距走 Slint 后端的真实窗口 insets。字体：Android 上显式加载 `/system/fonts` 下的系统字体文件，并内嵌 Droid Sans Fallback 兜底（fontdb 的 `load_system_fonts` 在 Android 为空操作）。APK 打包脚本见 `android/package-apk.sh`。
 
+
+### Android 测试
+
+前置：手机开启 USB 调试，`adb devices` 显示设备；SDK/NDK 与 JDK 17 就绪。
+
+```bash
+# 构建 + 安装（release cdylib → aapt2/d8/apksigner → adb install -r）
+bash rust/android/package-apk.sh install
+# 只构建：打印签名 APK 路径
+bash rust/android/package-apk.sh
+```
+
+```bash
+# 启动应用
+adb shell monkey -p com.nestwhile.nestread -c android.intent.category.LAUNCHER 1
+# 崩溃 / panic 日志
+adb logcat -s AndroidRuntime:E RustStdoutStderr:V
+# 或按关键词过滤
+adb logcat | grep -iE "nestread|slint|panic|AndroidRuntime"
+```
+
+准备测试书并打开：
+
+```bash
+adb push /tmp/big1.epub /sdcard/Download/
+```
+
+应用内走「菜单 → 书库 → 打开文件…」，选择 Download 中的 EPUB。也可在给 URI 读授权后测试 VIEW 冷启动：
+
+```bash
+adb shell am start -n com.nestwhile.nestread/.BookPickerActivity \
+  -a android.intent.action.VIEW \
+  -d "content://com.android.externalstorage.documents/document/primary%3ADownload%2Fbig1.epub" \
+  -t application/epub+zip -g
+```
+
+`file:///sdcard/...` 在分区存储下通常读不到，优先用 `content://` 或应用内选择器。
+
+回归清单：冷启动、打开书、翻页/滑动、中央点按隐藏工具栏、目录/书库抽屉、文件夹扫描、夜间模式、旋转屏幕、返回键分层关闭、字号 A−/A+。
+
+注意：Rust APK 的 `versionCode=30000`，Qt APK 为 `200`；从 Rust 版换装 Qt 版需先 `adb uninstall com.nestwhile.nestread`（`adb install -r` 会报版本降级）。
+
 ## WebAssembly 构建
 
 ```bash

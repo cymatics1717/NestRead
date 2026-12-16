@@ -40,6 +40,26 @@ fn timing_enabled() -> bool {
     *ON.get_or_init(|| std::env::var_os("NESTREAD_TIMING").is_some())
 }
 
+fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic".to_string()
+    }
+}
+
+/// Diagnostic log line for freeze investigations. Gated like `tlog` so the
+/// noise disappears from normal builds once NESTREAD_TIMING is off.
+macro_rules! nlog {
+    ($($arg:tt)*) => {
+        if timing_enabled() {
+            eprintln!("[nestread] {}", format_args!($($arg)*));
+        }
+    };
+}
+
 fn tlog(label: &str, started: Instant) {
     if timing_enabled() {
         eprintln!("[timing] {label}: {:?}", started.elapsed());
@@ -69,12 +89,17 @@ enum WorkerEvent {
         render_key: (u32, bool),
     },
     ScanDone { gen: u64, entries: Vec<LibraryEntry> },
+    SliceFailed { gen: u64, rel: String, message: String },
     Server(ServerEvent),
     #[allow(dead_code)] // constructed only on wasm32
     WasmPicked { name: String, bytes: Vec<u8> },
     PickedFile(Option<platform::PickedBook>),
     PickedFolder(Option<String>),
 }
+
+/// Duration of the page-flip animation in seconds. The Qt build uses the
+/// same value (EPage.qml `flipAnim.duration`).
+const FLIP_SECS: f32 = 0.3;
 
 struct Flip {
     dir: i32,
@@ -260,6 +285,10 @@ impl Reader {
     fn refresh_busy(&mut self, ui: &AppWindow) {
         let busy = self.busy_parse || self.busy_slice || self.busy_scan;
         if self.busy != busy {
+            nlog!(
+                "busy {} -> {} (parse={} slice={} scan={})",
+                self.busy, busy, self.busy_parse, self.busy_slice, self.busy_scan
+            );
             self.busy = busy;
             ui.set_busy(busy);
         }
@@ -351,12 +380,21 @@ impl Reader {
         if path.is_empty() {
             return;
         }
+        nlog!("open_book path={path:?} chapter={chapter}");
         if !platform::file_exists(path) {
+            nlog!("open_book: file does not exist");
             self.error(ui, &format!("文件不存在：{}", local_path(path)));
             return;
         }
         let (source, hint, is_bytes) = if path.starts_with("content://") {
-            match platform::content_book_to_cache(path) {
+            // This copy can take a while for large books and runs on the UI
+            // thread: time it so a freeze here is visible in the log.
+            let t = Instant::now();
+            nlog!("content_book_to_cache start (UI thread)");
+            let cached = platform::content_book_to_cache(path);
+            tlog("content_book_to_cache (UI thread)", t);
+            nlog!("content_book_to_cache done cached={}", cached.is_some());
+            match cached {
                 Some(p) => (BookSource::Path(p), path.to_string(), false),
                 None => (BookSource::Path(PathBuf::from(path)), path.to_string(), false),
             }
@@ -368,6 +406,7 @@ impl Reader {
 
     fn open_book_with_saved(&mut self, ui: &AppWindow, path: &str) {
         let saved = self.settings.saved_chapter(&local_path(path));
+        nlog!("open_book_with_saved path={path:?} saved_chapter={saved}");
         self.open_book(ui, path, saved);
     }
 
@@ -387,12 +426,14 @@ impl Reader {
     ) {
         self.book_gen += 1;
         let gen = self.book_gen;
+        nlog!("start_parse gen={gen} hint={hint:?} bytes={is_bytes} chapter={chapter}");
         self.busy_parse = true;
         self.refresh_busy(ui);
         let events = self.events.clone();
         spawn_or_run(move || {
+            nlog!("parse worker start gen={gen} hint={hint:?}");
             let t_parse = Instant::now();
-            let result = (|| -> Result<ParseOutcome, String> {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (|| -> Result<ParseOutcome, String> {
                 let store = match &source {
                     BookSource::Path(p) => Arc::new(BookStore::open_path(p.clone())?),
                     BookSource::Bytes(b) => Arc::new(BookStore::open_bytes(b.clone())?),
@@ -416,14 +457,22 @@ impl Reader {
                     html
                 };
                 Ok(ParseOutcome { book, store, source, hint, is_bytes, sidebar_html })
-            })();
+            })()))
+            .unwrap_or_else(|payload| Err(format!("解析时发生内部错误：{}", panic_message(payload))));
             tlog("worker parse_book", t_parse);
+            nlog!(
+                "parse worker done gen={gen} ok={} err={:?}",
+                result.is_ok(),
+                result.as_ref().err()
+            );
             let _ = events.send(WorkerEvent::ParseDone { gen, chapter, result });
         });
     }
 
     fn finish_parse(&mut self, ui: &AppWindow, gen: u64, chapter: usize, result: Result<ParseOutcome, String>) {
+        nlog!("finish_parse gen={gen} current={} ok={} chapter={chapter}", self.book_gen, result.is_ok());
         if gen != self.book_gen {
+            nlog!("finish_parse stale, ignored");
             return; // stale: busy untouched
         }
         self.busy_parse = false;
@@ -436,6 +485,10 @@ impl Reader {
 
     fn apply_book(&mut self, ui: &AppWindow, outcome: ParseOutcome, start_chapter: usize) {
         let ParseOutcome { book, store, source, hint, is_bytes, sidebar_html } = outcome;
+        nlog!(
+            "apply_book title={:?} spines={} renditions={} start_chapter={start_chapter}",
+            book.title, book.spines.len(), book.renditions.len()
+        );
         self.store = Some(store.clone());
         http::set_store(&self.shared_store, Some(store.clone()));
         self.source = Some(source.clone());
@@ -575,6 +628,10 @@ impl Reader {
             return;
         }
         let rel = clean_rel_path(rel_path);
+        nlog!(
+            "load_page rel={rel:?} metrics={:?}",
+            self.metrics.as_ref().map(|m| (m.width, m.height, m.font_px))
+        );
         if !store.has_entry(&rel) {
             self.error(ui, &format!("章节不存在：{rel}"));
             return;
@@ -614,6 +671,7 @@ impl Reader {
         let Some(store) = self.store.clone() else { return };
         self.slice_gen += 1;
         let gen = self.slice_gen;
+        nlog!("slice start gen={gen} html_bytes={}", self.current_html.len());
         self.busy_slice = true;
         self.refresh_busy(ui);
         let html = self.current_html.clone();
@@ -625,8 +683,12 @@ impl Reader {
         let render_key = (scale.to_bits(), dark);
         spawn_or_run(move || {
             let t_slice = Instant::now();
-            let (result, rendered) = {
-                let mut eng = engine.lock().unwrap();
+            // A panic in shaping must never leave busy_slice set forever (the
+            // UI overlay then blocks every input - the "frozen" reader).
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                nlog!("slice worker waiting engine lock gen={gen}");
+                let mut eng = engine.lock().unwrap_or_else(|e| e.into_inner());
+                nlog!("slice worker locked gen={gen}");
                 let t_pag = Instant::now();
                 let result = paginate_chapter(&mut eng, &store, &rel, &html, &metrics);
                 tlog("worker paginate_only", t_pag);
@@ -648,9 +710,19 @@ impl Reader {
                     }
                 }
                 (result, rendered)
-            };
-            tlog(&format!("worker paginate+prerender {rel}"), t_slice);
-            let _ = events.send(WorkerEvent::SliceDone { gen, rel, result, rendered, render_key });
+            }));
+            match outcome {
+                Ok((result, rendered)) => {
+                    tlog(&format!("worker paginate+prerender {rel}"), t_slice);
+                    nlog!("slice worker done gen={gen} rel={rel} pages={}", result.pages.len());
+                    let _ = events.send(WorkerEvent::SliceDone { gen, rel, result, rendered, render_key });
+                }
+                Err(payload) => {
+                    let message = panic_message(payload);
+                    eprintln!("[nestread] slice worker PANIC gen={gen} rel={rel}: {message}");
+                    let _ = events.send(WorkerEvent::SliceFailed { gen, rel, message });
+                }
+            }
         });
     }
 
@@ -664,7 +736,9 @@ impl Reader {
         render_key: (u32, bool),
     ) {
         let t_finish = Instant::now();
+        nlog!("finish_slicing gen={gen} current={} pages={}", self.slice_gen, result.pages.len());
         if gen != self.slice_gen {
+            nlog!("finish_slicing stale, ignored");
             return;
         }
         self.busy_slice = false;
@@ -745,6 +819,7 @@ impl Reader {
         if let Some(img) = self.rendered.get(&page_idx) {
             return Some(img.clone());
         }
+        nlog!("page_image miss idx={page_idx} cached={}", self.rendered.len());
         if let Some(bytes) = self.rendered_bytes.get(&page_idx).cloned() {
             let (w, h, rgba) = &*bytes;
             let img = Self::image_from_bytes(*w, *h, rgba);
@@ -757,7 +832,9 @@ impl Reader {
         let colors = if ui.get_dark() { PageColors::dark() } else { PageColors::light() };
         let t_render = Instant::now();
         let rendered = {
-            let mut eng = self.engine.lock().unwrap();
+            nlog!("page_image waiting engine lock idx={page_idx}");
+            let mut eng = self.engine.lock().unwrap_or_else(|e| e.into_inner());
+            nlog!("page_image locked idx={page_idx}");
             render_page(page, &mut eng, &store, scale, colors)
         };
         tlog("render_page (UI thread)", t_render);
@@ -789,6 +866,7 @@ impl Reader {
         if dest_page < 1 || dest_page > count || dest_page == self.current_page {
             return;
         }
+        nlog!("start_flip from={} dest={dest_page} dir={dir}", self.current_page);
         let Some(front) = self.page_image(ui, self.current_page - 1) else { return };
         self.flip = Some(Flip { dir, started: Instant::now() });
         self.current_page = dest_page;
@@ -803,7 +881,7 @@ impl Reader {
 
     fn update_flip(&mut self, ui: &AppWindow) {
         let Some(flip) = &self.flip else { return };
-        let progress = (flip.started.elapsed().as_secs_f32() / 0.5).min(1.0);
+        let progress = (flip.started.elapsed().as_secs_f32() / FLIP_SECS).min(1.0);
         let text_w = self.metrics.as_ref().map(|m| m.width).unwrap_or(0.0);
         let factor = if progress < 0.5 {
             (progress * std::f32::consts::PI).cos().abs()
@@ -825,8 +903,15 @@ impl Reader {
     }
 
     fn next_page(&mut self, ui: &AppWindow) {
+        nlog!(
+            "next_page page={}/{} chapter={}/{} flip={}",
+            self.current_page, self.page_count(), self.current_chapter, self.spines.len(), self.flip.is_some()
+        );
+        // Interruptible flip: a new turn finishes the running animation
+        // instantly (the destination page is already current) and starts
+        // the next one, so fast repeated taps keep advancing.
         if self.flip.is_some() {
-            return;
+            self.finish_flip(ui);
         }
         if self.current_page < self.page_count() && self.slice.is_some() {
             let d = self.current_page + 1;
@@ -838,8 +923,12 @@ impl Reader {
     }
 
     fn prev_page(&mut self, ui: &AppWindow) {
+        nlog!(
+            "prev_page page={}/{} chapter={}/{} flip={}",
+            self.current_page, self.page_count(), self.current_chapter, self.spines.len(), self.flip.is_some()
+        );
         if self.flip.is_some() {
-            return;
+            self.finish_flip(ui);
         }
         if self.current_page > 1 && self.slice.is_some() {
             let d = self.current_page - 1;
@@ -927,6 +1016,7 @@ impl Reader {
     // -- pointer / wheel ------------------------------------------------------
 
     fn page_press(&mut self, ui: &AppWindow, x: f32, y: f32) {
+        nlog!("page_press x={x:.0} y={y:.0}");
         self.chrome_activity(ui);
         self.press = Some((x, y));
     }
@@ -934,9 +1024,7 @@ impl Reader {
     fn page_release(&mut self, ui: &AppWindow, x: f32, y: f32) {
         self.chrome_activity(ui);
         let Some((px, py)) = self.press.take() else { return };
-        if self.flip.is_some() {
-            return;
-        }
+        nlog!("page_release dx={:.0} dy={:.0}", x - px, y - py);
         let dx = x - px;
         let dy = y - py;
         let text_w = self.metrics.as_ref().map(|m| m.width).unwrap_or(0.0);
@@ -964,6 +1052,7 @@ impl Reader {
         let Some(m) = self.metrics.clone() else { return };
         let fx = x / m.width.max(1.0);
         let vy = y / m.height.max(1.0);
+        nlog!("page_tap fx={fx:.2} vy={vy:.2}");
         if fx < 0.28 && vy > 0.08 && vy < 0.92 {
             self.prev_page(ui);
         } else if fx > 0.72 && vy > 0.08 && vy < 0.92 {
@@ -1359,10 +1448,31 @@ impl Reader {
     }
 
     fn handle_event(&mut self, ui: &AppWindow, ev: WorkerEvent) {
+        nlog!(
+            "event {}",
+            match &ev {
+                WorkerEvent::ParseDone { gen, .. } => format!("ParseDone gen={gen}"),
+                WorkerEvent::SliceDone { gen, .. } => format!("SliceDone gen={gen}"),
+                WorkerEvent::ScanDone { gen, .. } => format!("ScanDone gen={gen}"),
+                WorkerEvent::SliceFailed { gen, .. } => format!("SliceFailed gen={gen}"),
+                WorkerEvent::Server(_) => "Server".to_string(),
+                WorkerEvent::WasmPicked { .. } => "WasmPicked".to_string(),
+                WorkerEvent::PickedFile(_) => "PickedFile".to_string(),
+                WorkerEvent::PickedFolder(_) => "PickedFolder".to_string(),
+            }
+        );
         match ev {
             WorkerEvent::ParseDone { gen, chapter, result } => self.finish_parse(ui, gen, chapter, result),
             WorkerEvent::SliceDone { gen, rel, result, rendered, render_key } => {
                 self.finish_slicing(ui, gen, &rel, result, rendered, render_key)
+            }
+            WorkerEvent::SliceFailed { gen, rel, message } => {
+                nlog!("SliceFailed gen={gen} rel={rel} message={message:?}");
+                if gen == self.slice_gen {
+                    self.busy_slice = false;
+                    self.refresh_busy(ui);
+                    self.error(ui, &format!("本章排版失败：{message}"));
+                }
             }
             WorkerEvent::ScanDone { gen, entries } => {
                 if gen == self.folder_gen {
@@ -1919,6 +2029,7 @@ pub fn run() {
         let st = state.clone();
         let rx = rx.clone();
         let mut first_tick = true;
+        let mut tick: u64 = 0;
         let timer = slint::Timer::default();
         timer.start(slint::TimerMode::Repeated, Duration::from_millis(30), move || {
             let Some(ui) = weak.upgrade() else { return };
@@ -1940,7 +2051,7 @@ pub fn run() {
                 }
             }
             if st.flip.is_some() {
-                if st.flip.as_ref().map(|f| f.started.elapsed().as_secs_f32() >= 0.5).unwrap_or(false) {
+                if st.flip.as_ref().map(|f| f.started.elapsed().as_secs_f32() >= FLIP_SECS).unwrap_or(false) {
                     st.finish_flip(&ui);
                 } else {
                     st.update_flip(&ui);
@@ -1968,6 +2079,16 @@ pub fn run() {
             if st.rendered_scale_bits != 0 && st.rendered_scale_bits != scale_bits {
                 st.rendered.clear();
                 st.render_current_page(&ui);
+            }
+            tick += 1;
+            // One-second heartbeat: if the UI thread hangs, this stops and
+            // the last line names the state it was in.
+            if tick % 30 == 0 {
+                nlog!(
+                    "tick busy={} flip={} page={}/{} chapter={}/{} chrome={}",
+                    st.busy, st.flip.is_some(), st.current_page, st.page_count(),
+                    st.current_chapter, st.spines.len(), ui.get_chrome_visible()
+                );
             }
         });
         std::mem::forget(timer);
