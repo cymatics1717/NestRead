@@ -85,6 +85,7 @@ public:
         QList<QString> spines; // virtual paths inside the zip
         QSet<QString> htmlPaths; // manifest xhtml/text-html entries
         QList<TocEntry> toc;
+        QString tocSidebarHtml; // built on the parse thread (stub checks read entries)
         QList<RenditionInfo> renditions; // all container rootfiles
         int renditionIndex = 0; // selected rendition
     };
@@ -145,12 +146,13 @@ private:
     // baseDirRel (when non-empty) also emits <base> for root-aliased pages.
     QByteArray previewHtml(const QByteArray &data, const QString &baseDirRel,
                            const QString &prevRel, const QString &nextRel) const;
-    QString buildTocSidebarHtml();
+    // (Sidebar HTML is built by buildTocSidebarHtmlForBook() on the parse
+    // thread and cached in ParsedBook::tocSidebarHtml.)
     QString buildLibraryPanelHtml();
     QByteArray readEntry(const QString &relPath);
     bool hasEntry(const QString &relPath) const;
     QHttpServerResponse servePath(const QUrl &url) const;
-    void setBusy(bool busy);
+    void refreshBusy();
     void setCurrentChapter(int chapter);
 
     QStandardItemModel *m_tocModel = nullptr;
@@ -185,6 +187,9 @@ private:
     QHash<QString, int> m_lookupIndex;
     int m_currentChapter = 0;
     bool m_busy = false;
+    bool m_parseBusy = false;
+    bool m_sliceBusy = false;
+    bool m_folderBusy = false;
     quint64 m_bookGeneration = 0;
     quint64 m_folderGeneration = 0;
     quint64 m_appliedBooks = 0; // bumped only when a book is fully applied (browser refresh token)

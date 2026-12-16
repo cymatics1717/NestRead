@@ -1,5 +1,19 @@
 [简体中文](CHANGES.md) | **English**
 
+## 0.3.0
+
+* Rewrite: the UI and backend were fully ported from Qt 6 C++/QML to Rust + Slint (the repository is now split into two subprojects: `qt/` (C++/Qt) and `rust/` (Rust + Slint)). Desktop (Linux/Windows/macOS), Android and WebAssembly share one codebase; the Android arm64 device pass and the Wasm build/start path are verified.
+* Pagination: a custom cosmic-text line packer and rasteriser replaces the QTextDocument measuring slicer; only the current screen is rendered, with tables split by row, image scaling, footnote anchors and link hit areas.
+* Encodings: switched to `encoding_rs`, adding Shift-JIS / EUC-JP / EUC-KR chapter support (previously GBK/Big5 only).
+* Behaviour preserved: multi-rendition selection (with remembered choices and browser switching), browser preview (TOC sidebar, library panel, font scaling, poll-based auto-refresh), library scanning, reading-position/settings persistence, the same shortcuts and gestures.
+* About page: the Rust build now parses `CHANGES.md` as GitHub Flavored Markdown via pulldown-cmark and renders it through Slint StyledText (headings, bold, lists, table rows, task markers, clickable links); glyphs missing from the embedded fallback font are replaced with safe equivalents. Linux desktops now use client-side decorations (no system title bar; the in-app header is the title bar), avoiding tofu boxes from missing CJK glyphs in the compositor's title font. The Qt build already rendered Markdown natively.
+* Synced fixes (Qt build): the stuck busy overlay after changing the library folder (now derived from parse/slice/scan in-flight flags) and TOC-sidebar construction moved to the parse thread (large-book switches no longer hitch the GUI thread); the Qt Android build passes the same on-device regression (folder pick, scan, open). The Rust build carries the same fixes plus threaded native pickers.
+* Known gaps: approximated page-flip animation; iOS verification and desktop drag-and-drop still pending (see README). Desktop launch/open and the Android device pass (PHK110: VIEW open, SAF file/folder pickers, turns, drawers, dark mode) are verified.
+
+## Earlier versions (Qt era, 0.2.0 and below)
+
+> The entries below record the pre-0.3.0 Qt implementation (`qt/` subproject). Both implementations share this changelog; entries are tagged by implementation.
+
 ## 0.2.0
 
 * Performance: decompression/parsing/library scans moved to worker threads with caching for repeat opens; style injection is now byte-level insertion (no more per-page DOM parsing).

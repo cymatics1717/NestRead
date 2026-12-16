@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>NestRead</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; background: #e9e6e1; overflow: hidden; }
+  canvas { display: block; }
+</style>
+<script type="module">
+  import init from "./nestread_app.js";
+  init().catch((e) => {
+    const txt = String(e && e.stack ? e.stack : e);
+    if (txt.indexOf("exceptions for control flow") !== -1) return; // winit web loop exit
+    const pre = document.createElement("pre");
+    pre.style.color = "#900"; pre.style.padding = "16px"; pre.style.whiteSpace = "pre-wrap";
+    pre.textContent = txt;
+    document.body.appendChild(pre);
+    console.error(txt);
+  });
+</script>
+</head>
+<body></body>
+</html>

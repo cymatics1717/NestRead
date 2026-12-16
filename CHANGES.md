@@ -1,5 +1,19 @@
 **简体中文** | [English](CHANGES.en.md)
 
+## 0.3.0
+
+* 重写：界面与后端由 Qt 6 C++/QML 全量迁移至 Rust + Slint（仓库拆为双子项目：`qt/`（C++/Qt）与 `rust/`（Rust + Slint））。桌面（Linux/Windows/macOS）、Android、WebAssembly 同一代码库；Android arm64 真机验证通过（PHK110/Android 16），Wasm 构建与启动路径验证通过。
+* 分页：自研 cosmic-text 行级分页与光栅化渲染（替换 QTextDocument 测量切片），只渲染当前一屏；支持表格按行拆分、图片缩放、脚注锚点与链接区域。
+* 编码：改用 encoding_rs，新增 Shift-JIS / EUC-JP / EUC-KR 章节支持（旧版仅 GBK/Big5）。
+* 保留行为：多 rendition 选择（含自动记忆与浏览器切换）、浏览器预览（目录侧边栏/书库浮窗/字体缩放/版本轮询自动刷新）、书库扫描、阅读位置与设置持久化、同一套快捷键与手势。
+* 关于页面：Rust 版改用 pulldown-cmark 按 GFM 解析 `CHANGES.md` 并渲染 Markdown（标题/粗体/列表/表格行/任务标记/链接，链接可点开系统浏览器），缺字符号（☐☑☒☾⛶−）替换为等价 ASCII 写法避免豆腐块。Linux 桌面改用客户端装饰（无系统标题栏，自绘页眉即标题栏），避免系统标题栏中文字形缺失显示方框。
+* 同步修复（Qt 版）：书库切换目录后忙碌遮罩永久残留的假死（改为解析/切片/扫描三路 busy 标记派生）、目录侧边栏构建移至解析线程（大书换书不再卡 GUI 线程）；Qt Android 已在真机回归（选目录扫描、开书）。Rust 版同步包含选择器线程模型与三路 busy。
+* 已知差距：翻页动画为近似；iOS 验证、桌面拖放打开待补（见 README）。Windows/macOS/Android 启动与打开书已实测（Android 为 PHK110 真机：VIEW 打开、SAF 选择文件/文件夹、翻页、抽屉、夜间模式）。
+
+
+## 历史版本（Qt 时期，0.2.0 及更早）
+
+> 以下条目记录 0.3.0 之前 Qt 实现（`qt/` 子项目）的变更。双实现共享本变更日志，条目标注所属实现。
 
 ## 0.2.0
 

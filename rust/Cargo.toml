@@ -1,0 +1,40 @@
+[workspace]
+resolver = "2"
+members = ["crates/nestread-core", "crates/nestread-app"]
+
+[workspace.package]
+version = "0.3.0"
+edition = "2021"
+license = "MIT"
+description = "NestRead — a lightweight cross-platform EPUB reader (Rust + Slint)"
+
+[workspace.dependencies]
+nestread-core = { path = "crates/nestread-core" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# Debug builds stay fast to compile, but the shaping/image stacks are
+# optimiser-sensitive (unoptimised rustybuzz makes pagination take seconds);
+# compile those packages at opt-level 3 even in dev profile.
+[profile.dev.package.cosmic-text]
+opt-level = 3
+[profile.dev.package.rustybuzz]
+opt-level = 3
+[profile.dev.package.swash]
+opt-level = 3
+[profile.dev.package.ttf-parser]
+opt-level = 3
+[profile.dev.package.unicode-bidi]
+opt-level = 3
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fontdb]
+opt-level = 3

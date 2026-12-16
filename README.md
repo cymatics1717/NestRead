@@ -1,102 +1,77 @@
 **简体中文** | [English](README.en.md)
 
-# og — EPUB 阅读器
+# og — EPUB 阅读器（双实现仓库）
 
-一个基于 Qt 6 Quick 的轻量 EPUB 阅读器：同一套界面适配桌面与移动端，正文不依赖浏览器内核，书籍内容不解压落盘，并自带可在浏览器中继续阅读的本地预览服务。
+一个轻量 EPUB 阅读器，同一套界面与行为适配桌面与移动端：正文不依赖浏览器内核，书籍内容不解压落盘，并自带可在浏览器中继续阅读的本地预览服务。仓库内含**两个独立实现**，行为规格共享（[根共享设计](TECH_DESIGN.md)）:
+
+| 子项目 | 技术栈 | 状态 | 说明 |
+|---|---|---|---|
+| [`qt/`](qt/README.md) | C++17 + Qt 6.5+（QML 界面） | 成熟版 0.2.0，Android/Wasm 已实测 | `QTextDocument` 测量分页 + RichText 渲染 |
+| [`rust/`](rust/README.md) | Rust + Slint 1.19 | 0.3.0 新重写，桌面与 Android 真机已验证 | cosmic-text 行级分页 + 光栅化渲染（无 `CorePrivate` 依赖） |
 
 ![浏览器预览：左侧目录栏、底部工具栏与书封面](docs/browser-preview.png)
 
-## 特性
+## 共性特性（两实现一致）
 
-- **EPUB 阅读**：支持 EPUB 2.0 / 3.0（NCX 与 nav 目录）、脚注与同章/跨章内部链接、图片和表格；一本书有多个 rendition（版本）时可选择，浏览器侧边栏也能切换；
-- **流畅翻页**：章节内带 3D 翻叶动画；超长章节在后台预先切成一屏一页，只渲染当前页，单章数百页也不会卡顿或爆显存；
-- **目录与书库**：应用内抽屉式目录/书库，浏览器内也有目录侧边栏和书库浮窗；自动记住每本书读到的章节、字号和深浅色；
-- **桌面与移动**：窄屏自动切换为大触控按钮，边缘点击翻页、中央点击呼出工具栏；桌面支持键盘、滚轮和拖放打开；
-- **浏览器预览**：应用在 `127.0.0.1` 随机端口提供本地服务，浏览器中可看目录、上下章翻页、切换字体大小、从书库直接打开另一本书；应用内切换书籍后浏览器会自动刷新；
-- **轻量存储**：EPUB 只建条目索引并按需解压（64MB LRU 缓存），不向磁盘写解压副本，无需额外存储权限。
+- **EPUB 阅读**：EPUB 2.0 / 3.0（NCX 与 nav 目录）、脚注与同章/跨章内部链接、图片和表格；多 rendition 书籍可选择，浏览器侧边栏也能切换；
+- **分页**：超长章节按真实视口预先分页，只渲染当前一屏，单章数百页不卡顿；改字号/旋转/缩放自动重分页保持位置；
+- **浏览器预览**：`127.0.0.1` 随机端口本地服务——目录侧边栏、上下章、字号缩放、书库浮窗换书、应用内切书自动刷新；
+- **轻量存储**：条目索引 + 按需解压（64MiB LRU），无解压落盘、无额外存储权限；
+- **持久化**：记住每本书的章节、字号、深浅色与 rendition 选择；编码按声明解码（Rust 版另支持 Shift-JIS/EUC 日韩遗留编码）。
 
-## 快速开始
+左侧子项目 README 有各自的使用说明、快捷键与平台注意事项（Rust 版已知差距：翻页动画近似、iOS 未验证、桌面拖放未接线等，见其 README）。详细开发过程见 [`docs/PROCESS.md`](docs/PROCESS.md)。
 
-要求 Qt 6.5+（需要 `Core`、`CorePrivate`、`Quick`、`Xml`、`Network`、`HttpServer`、`Concurrent`），开发验证于 Qt 6.12.1。
+## 构建
+
+### 独立构建（各自独立）
 
 ```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+# Qt/C++（在 qt/ 目录内，或从根以 -S qt）
+cmake -S qt -B build/qt -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_PREFIX_PATH=/path/to/Qt/6.12.1/gcc_64
-cmake --build build -j
-./build/appnestread [path/to/book.epub]   # 命令行可直接打开一本书
+cmake --build build/qt -j
+./build/qt/appnestread [path/to/book.epub]
+
+# Rust/Slint（工作区根在 rust/）
+cargo build --release --manifest-path rust/Cargo.toml
+./rust/target/release/nestread [path/to/book.epub]
 ```
 
-### Android 构建
-
-要求 Qt 的 Android kit（如 `android_arm64_v8a`）、Android SDK、NDK 与 **JDK 17**（系统默认的 Java 8 会让 Gradle 构建失败；Qt Creator kit 会自动选对 JDK，命令行构建需自己指向）。
+### 统一构建（根 CMake / Make）
 
 ```bash
-export JAVA_HOME=/path/to/jdk-17        # 必须是 17
-export ANDROID_SDK_ROOT=~/Android/Sdk
-export ANDROID_NDK_ROOT=$ANDROID_SDK_ROOT/ndk/29.0.13846066   # 以本机实际 NDK 版本为准
+# 根 CMake：Qt 走子目录构建，Rust 走 Cargo 自定义目标；任一侧可关
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_PREFIX_PATH=/path/to/Qt/6.12.1/gcc_64 \
+      -DNESTREAD_BUILD_QT=ON -DNESTREAD_BUILD_RUST=ON
+cmake --build build -j
+# 只建一侧：-DNESTREAD_BUILD_QT=OFF（免 Qt）或 -DNESTREAD_BUILD_RUST=OFF（免 cargo）
 
-cmake -S . -B build/Android -G Ninja -DCMAKE_BUILD_TYPE=Debug \
-      -DCMAKE_TOOLCHAIN_FILE=$HOME/Qt/6.12.1/android_arm64_v8a/lib/cmake/Qt6/qt.toolchain.cmake \
-      -DQT_HOST_PATH=$HOME/Qt/6.12.1/gcc_64 \
-      -DQT_ANDROID_ABIS=arm64-v8a \
-      -DQT_USE_TARGET_ANDROID_BUILD_DIR=ON \
-      -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 \
-      -DANDROID_NDK_ROOT=$ANDROID_NDK_ROOT \
-      -DCMAKE_PREFIX_PATH=$HOME/Qt/6.12.1/android_arm64_v8a
-cmake --build build/Android -j
-adb install -r build/Android/android-build-appnestread/build/outputs/apk/debug/android-build-appnestread-debug.apk
+# 或用快捷入口（默认 Qt 前缀 ~/Qt/6.12.1/gcc_64，QT_PREFIX= 可覆盖）
+make all        # 依次独立构建两实现
+make qt         # 仅 Qt（build/qt）
+make rust       # 仅 Rust（rust/target）
+make test       # Rust 核心测试
 ```
 
-注意事项：
+两实现各自的 Android / WebAssembly 构建步骤见子项目 README（`qt/README.md`、`rust/README.md`）。
 
-- Qt 工具链靠 **`ANDROID_NDK_ROOT`** 定位 NDK（传 `ANDROID_NDK` 无效，会回退到宿主机编译器并报 “not a valid android executable target”）；宿主工具可用 Qt 自带 CMake（`~/Qt/Tools/CMake/bin/cmake`）或系统 CMake，`QT_HOST_PATH` 指向桌面 kit；
-- 包名固定为 `com.nestwhile.nestread`，`minSdk/targetSdk` 固定 28/36（`CMakeLists.txt` 属性），不随本机装了哪个平台版本漂移；版本号取项目版本（`0.2.0` → versionCode 200）；
-- **不需要任何存储权限**：书库文件夹与单文件都经系统选择器（SAF）授权，`content://` 书籍在后台一次性拷贝到应用私有 `files/books/` 缓存（保留最近 3 本）后按本地文件阅读；文件管理器中选中 `.epub` 可用「打开方式」调起本应用（同时匹配 `application/epub+zip` 与 `.epub` 后缀的 octet-stream）；
-- Release 签名未在仓库内配置（本地发布时用 `QT_ANDROID_SIGN_APK`、`QT_ANDROID_KEYSTORE_PATH`、`QT_ANDROID_KEY_ALIAS` 等目标属性设置，见 Qt 文档）；
-- 已在真实设备（Android 16、arm64）验证：全屏启动、选文件夹扫出 Download 全部书籍、单文件打开、打开方式、点按翻页/呼出工具栏、字号调节、深色模式、返回键分层关闭；详见技术设计文档的平台说明与验证记录。
-
-### WebAssembly 构建
-
-使用 Qt 的 `wasm_multithread`（或 singlethread）kit 并设置 `EMSDK` 环境变量指向 Emscripten 后照常配置 CMake 即可；`CMakeLists.txt` 会为 Emscripten 目标启用 Asyncify 并打包内置中文字体（`fonts/`，因 Wasm 运行时没有系统字体、默认仅有 DejaVu 而中文会显示为方框）。
-
-注意事项：
-
-- **部署响应头**：`wasm_multithread` kit 需要同源隔离，静态服务器必须返回 `Cross-Origin-Opener-Policy: same-origin` 与 `Cross-Origin-Embedder-Policy: require-corp`，否则页面停在 Loading；singlethread kit 无此要求；
-- **打开书籍**：通过文件选择对话框或拖放 `.epub` 到画布（文件以 `weblocalfile:` Blob 形式提供）；整本书会一次性读入内存、解析与分页在主线程同步执行（大章节时界面可能短暂无响应）；
-- **浏览器预览不可用**：浏览器页面不能监听 TCP 端口，本地 HTTP 预览服务在 Wasm 上自动禁用，状态栏不显示服务器地址；
-- **编码**：UTF-8/UTF-16 与 GBK、Big5（简/繁）章节按声明解码；Shift-JIS/EUC-JP/EUC-KR 尚未解码。
-
-## 使用方式
-
-- **打开书**：拖放 `.epub` 文件到窗口、点「书库 → 打开文件」、在书库抽屉里点选，或从命令行传入路径；
-- **书库**：在应用内选一个文件夹扫描其中的 `.epub`（含子目录），之后可随时切换；
-- **浏览器预览**：点击底部状态栏的服务器地址在浏览器打开，点击页面上的「☰ 目录」看目录，底部按钮可翻章、开书库、调字体。
-
-快捷键：
-
-| 按键 | 功能 |
-|---|---|
-| ← / ↑ / PgUp | 上一页 |
-| → / ↓ / PgDn / Space | 下一页 |
-| Home / End | 首章 / 末章 |
-| C / B / O | 目录 / 书库 / 打开文件 |
-| + / − | 字号增 / 减 |
-| F | 全屏 |
-| Q | 退出 |
-
-## 项目结构
+## 仓库结构
 
 | 路径 | 说明 |
 |---|---|
-| `main.cpp` | 启动入口：应用信息、QML 引擎、浏览器图片网络拦截 |
-| `epubreader.hpp/.cpp` | 阅读器后端：EPUB 解析、懒解压虚拟层、分页切片、书库扫描、本地 HTTP 服务 |
-| `qml/Main.qml` | 窗口与状态栏 |
-| `qml/EPage.qml` | 阅读界面：正文、3D 翻页、目录/书库抽屉、对话框与设置 |
-| `qml/ETreeView.qml` | 目录/书库树列表 |
-| `docs/browser-preview.png` | 浏览器预览截图 |
-| [`TECH_DESIGN.md`](TECH_DESIGN.md) | 完整技术设计：架构、数据流、关键取舍与验证记录 |
-| [`CHANGES.md`](CHANGES.md) | 版本变更与关于页面内容 |
+| `qt/` | C++/Qt 子项目：完整源码、QML、Android 模板、字体、独立 CMake 构建 |
+| `rust/` | Rust 子项目：Cargo 工作区（`crates/nestread-core` 核心 + `crates/nestread-app` Slint 界面）、Web/ Android 清单、字体 |
+| `CMakeLists.txt` / `Makefile` | 根统一构建入口（`NESTREAD_BUILD_QT` / `NESTREAD_BUILD_RUST` 开关） |
+| [`TECH_DESIGN.md`](TECH_DESIGN.md) | 共享技术设计：行为规格、数据模型、预览协议、验收基线 |
+| `qt/TECH_DESIGN.md` / `rust/TECH_DESIGN.md` | 各实现内部设计（双语） |
+| [`CHANGES.md`](CHANGES.md) | 双实现共享变更日志（条目标注所属实现） |
+| `docs/` | 共享截图素材 |
 
 ## 文档
 
-详细设计、并发模型、内存预算与已知限制见 [`TECH_DESIGN.md`](TECH_DESIGN.md)。
+- 共享规格：[`TECH_DESIGN.md`](TECH_DESIGN.md)（行为、协议、验收基线）
+- Qt 实现：[`qt/README.md`](qt/README.md) · [`qt/TECH_DESIGN.md`](qt/TECH_DESIGN.md)
+- Rust 实现：[`rust/README.md`](rust/README.md) · [`rust/TECH_DESIGN.md`](rust/TECH_DESIGN.md)
+- 变更历史：[`CHANGES.md`](CHANGES.md)
+- 开发过程记录：[`docs/PROCESS.md`](docs/PROCESS.md)（2026-12-16 重写与双端同步的详细问题定位与修复过程）

@@ -626,6 +626,98 @@ QList<EpubReader::TocEntry> parseNcxBytes(const QByteArray &data, const QString 
     return parseNcxPoints(maps.first(), ncxDirRel);
 }
 
+
+// Builds the browser-preview TOC sidebar HTML. Runs on the parse thread:
+// stub-page detection reads (and decompresses) spine entries, which used
+// to hitch the GUI thread in applyBook() for large books.
+QString buildTocSidebarHtmlForBook(
+    const std::function<QByteArray(const QString &)> &readEntryFn,
+    const QList<EpubReader::TocEntry> &toc,
+    const QList<QString> &spines,
+    const QHash<QString, int> &lookupIndex,
+    const QList<EpubReader::RenditionInfo> &renditions,
+    int currentRendition)
+{
+    if (toc.isEmpty())
+        return {};
+
+    // Some books split every chapter into a title-only stub page followed
+    // by the real content page(s). Sidebar links should land on content.
+    auto isStubPage = [&readEntryFn](const QString &rel) {
+        const QByteArray data = readEntryFn(rel);
+        if (data.isEmpty())
+            return false;
+        const QByteArray lower = data.left(qMin(data.size(), 64 * 1024)).toLower();
+        if (lower.contains("<img"))
+            return false; // image pages are content, however little text
+        int from = lower.indexOf("<body");
+        int to = lower.indexOf("</body");
+        const QByteArray segment = (from >= 0 && to > from) ? data.mid(from, to - from) : data;
+        static const QRegularExpression tagRe(QStringLiteral("<[^>]+>"));
+        const QString text = decodeChapterText(segment).remove(tagRe).simplified();
+        return text.size() <= 80;
+    };
+    auto resolveTocPath = [&](const QString &path) {
+        const QString clean = cleanRelPath(path);
+        const auto it = lookupIndex.constFind(clean);
+        if (it == lookupIndex.constEnd())
+            return clean;
+        int idx = it.value();
+        while (idx + 1 < spines.size() && isStubPage(spines.at(idx)))
+            ++idx;
+        return spines.at(idx);
+    };
+
+    auto encodePath = [](const QString &path) {
+        QStringList segments = path.split(u'/');
+        for (QString &seg : segments)
+            seg = QString::fromUtf8(QUrl::toPercentEncoding(seg));
+        return segments.join(u'/');
+    };
+    std::function<QString(const QList<EpubReader::TocEntry> &)> buildList =
+        [&](const QList<EpubReader::TocEntry> &entries) {
+            QString html = u"<ul>"_s;
+            for (const auto &entry : entries) {
+                const QString title = entry.title.toHtmlEscaped();
+                const auto [path, frag] = splitFragment(entry.link);
+                html += u"<li>"_s;
+                if (path.isEmpty()) {
+                    html += u"<span>"_s + title + u"</span>"_s;
+                } else {
+                    const QString resolved = resolveTocPath(path);
+                    QString href = u"/"_s + encodePath(resolved);
+                    if (!frag.isEmpty() && resolved == cleanRelPath(path))
+                        href += u"#" + QString::fromUtf8(QUrl::toPercentEncoding(frag));
+                    html += u"<a href=\""_s + href.toHtmlEscaped() + u"\">"_s + title + u"</a>"_s;
+                }
+                if (!entry.children.isEmpty())
+                    html += buildList(entry.children);
+                html += u"</li>"_s;
+            }
+            html += u"</ul>"_s;
+            return html;
+        };
+
+    QString renditionsHtml;
+    if (renditions.size() > 1) {
+        renditionsHtml = u"<div class=\"og-renditions\">版本："_s;
+        for (int i = 0; i < renditions.size(); ++i) {
+            const QString title = renditions.at(i).title.toHtmlEscaped();
+            renditionsHtml += (i == currentRendition)
+                ? u"<strong>"_s + title + u"</strong> "_s
+                : u"<a href=\"/__epub_rendition?i="_s + QString::number(i) + u"\">"_s + title + u"</a> "_s;
+        }
+        renditionsHtml += u"</div>"_s;
+    }
+
+    // Checkbox hack: no JavaScript needed, and every tag is XML-closed so
+    // application/xhtml+xml pages stay well-formed.
+    return u"<input type=\"checkbox\" id=\"og-toc-toggle\" class=\"og-toc-toggle\"/>"
+           u"<label for=\"og-toc-toggle\" class=\"og-toc-button\">☰ 目录</label>"
+           u"<aside class=\"og-toc-sidebar\">"_s
+        + renditionsHtml + buildList(toc) + u"</aside>"_s;
+}
+
 EpubReader::ParsedBook parseBookFiles(const QString &sourcePath, const QByteArray &sourceData = {},
                                        const QString &overrideOpfRel = {})
 {
@@ -802,6 +894,15 @@ EpubReader::ParsedBook parseBookFiles(const QString &sourcePath, const QByteArra
     if (book.toc.isEmpty() && !ncxRel.isEmpty()) {
         book.tocRelDir = cleanRelPath(QFileInfo(ncxRel).path());
         book.toc = parseNcxBytes(entryBytes(ncxRel), book.tocRelDir);
+    }
+
+    {
+        QHash<QString, int> lookupIndex;
+        for (int i = 0; i < book.spines.size(); ++i)
+            lookupIndex.insert(book.spines.at(i), i);
+        book.tocSidebarHtml = buildTocSidebarHtmlForBook(entryBytes, book.toc, book.spines,
+                                                         lookupIndex, book.renditions,
+                                                         book.renditionIndex);
     }
 
     book.ok = true;
@@ -1717,8 +1818,13 @@ bool EpubReader::fileExists(const QString &path) const
     return local.startsWith(u"content://"_s) || QFileInfo(local).isFile();
 }
 
-void EpubReader::setBusy(bool busy)
+void EpubReader::refreshBusy()
 {
+    // Busy is derived from the three job kinds. The old single-flag scheme
+    // (with its `bookGeneration == 0 || !busy` clear rule in the folder
+    // completion path) could leave the overlay stuck forever after a
+    // library-folder change with a book already open.
+    const bool busy = m_parseBusy || m_sliceBusy || m_folderBusy;
     if (m_busy == busy)
         return;
     m_busy = busy;
@@ -1760,7 +1866,8 @@ void EpubReader::openRendition(int index)
 void EpubReader::startParse(const QString &source, const QString &opfRel, int chapter)
 {
     const quint64 generation = ++m_bookGeneration;
-    setBusy(true);
+    m_parseBusy = true;
+    refreshBusy();
 
 #if defined(Q_OS_WASM)
     // The picked file is a weblocalfile: Blob. Reopening it by path from a
@@ -1774,7 +1881,8 @@ void EpubReader::startParse(const QString &source, const QString &opfRel, int ch
     // synchronous work runs, which is the accepted trade-off.
     const QByteArray sourceData = readAllFile(source);
     if (sourceData.isEmpty()) {
-        setBusy(false);
+        m_parseBusy = false;
+        refreshBusy();
         emit errorOccurred(u"无法读取所选 EPUB 文件。WebAssembly 需要支持 JSPI 的浏览器（如最新版 Chrome/Edge）"_s);
         return;
     }
@@ -1811,7 +1919,8 @@ void EpubReader::finishParse(const ParsedBook &book, quint64 generation, int cha
 {
     if (generation != m_bookGeneration)
         return; // superseded by a newer openBook() call
-    setBusy(false);
+    m_parseBusy = false;
+    refreshBusy();
     if (!book.ok) {
         emit errorOccurred(book.error.isEmpty() ? u"打开 EPUB 失败"_s : book.error);
         return;
@@ -1852,7 +1961,7 @@ void EpubReader::applyBook(const ParsedBook &book, int startChapter)
     m_tocModel->setHorizontalHeaderLabels({u"目录"_s});
     for (const auto &entry : book.toc)
         m_tocModel->appendRow(makeTocItem(entry));
-    m_tocSidebarHtml = buildTocSidebarHtml();
+    m_tocSidebarHtml = book.tocSidebarHtml; // built on the parse thread
 
     emit bookTitleChanged();
     emit bookPathChanged();
@@ -1871,15 +1980,16 @@ void EpubReader::loadFolder(const QString &dir, int depth)
     if (path.isEmpty())
         return;
     const quint64 generation = ++m_folderGeneration;
-    setBusy(true);
+    m_folderBusy = true;
+    refreshBusy();
 #if defined(Q_OS_WASM)
     // No worker threads on WebAssembly (see startParse()); the MEMFS scan
     // is cheap and a weblocalfile folder path simply yields no entries.
     const LibraryEntry root = scanFolderRecursive(path, 0, qMax(0, depth));
     if (generation != m_folderGeneration)
         return;
-    if (m_bookGeneration == 0 || !m_busy)
-        setBusy(false);
+    m_folderBusy = false;
+    refreshBusy();
     applyLibrary(root.children);
     emit folderLoaded();
 #else
@@ -1890,8 +2000,8 @@ void EpubReader::loadFolder(const QString &dir, int depth)
                 watcher->deleteLater();
                 if (generation != m_folderGeneration)
                     return;
-                if (m_bookGeneration == 0 || !m_busy)
-                    setBusy(false);
+                m_folderBusy = false;
+                refreshBusy();
                 applyLibrary(root.children);
                 emit folderLoaded();
             });
@@ -1931,7 +2041,10 @@ void EpubReader::clearAll()
     ++m_bookGeneration;
     ++m_folderGeneration;
     ++m_sliceGeneration;
-    setBusy(false);
+    m_parseBusy = false;
+    m_sliceBusy = false;
+    m_folderBusy = false;
+    refreshBusy();
     m_currentChapterRel.clear();
     m_currentChapterHtml.clear();
     {
@@ -1969,89 +2082,6 @@ void EpubReader::clearAll()
     emit currentChapterChanged();
     emit renditionsChanged();
     emit currentRenditionChanged();
-}
-
-QString EpubReader::buildTocSidebarHtml()
-{
-    QStandardItem *root = m_tocModel->invisibleRootItem();
-    if (!root || root->rowCount() == 0)
-        return {};
-
-    // Some books split every chapter into a title-only stub page followed
-    // by the real content page(s). Sidebar links should land on content.
-    auto isStubPage = [this](const QString &rel) {
-        const QByteArray data = readEntry(rel);
-        if (data.isEmpty())
-            return false;
-        const QByteArray lower = data.left(qMin(data.size(), 64 * 1024)).toLower();
-        if (lower.contains("<img"))
-            return false; // image pages are content, however little text
-        int from = lower.indexOf("<body");
-        int to = lower.indexOf("</body");
-        const QByteArray segment = (from >= 0 && to > from) ? data.mid(from, to - from) : data;
-        static const QRegularExpression tagRe(QStringLiteral("<[^>]+>"));
-        const QString text = decodeChapterText(segment).remove(tagRe).simplified();
-        return text.size() <= 80;
-    };
-    auto resolveTocPath = [&](const QString &path) {
-        const QString clean = cleanRelPath(path);
-        const auto it = m_lookupIndex.constFind(clean);
-        if (it == m_lookupIndex.constEnd())
-            return clean;
-        int idx = it.value();
-        while (idx + 1 < m_spines.size() && isStubPage(m_spines.at(idx)))
-            ++idx;
-        return m_spines.at(idx);
-    };
-
-    auto encodePath = [](const QString &path) {
-        QStringList segments = path.split(u'/');
-        for (QString &seg : segments)
-            seg = QString::fromUtf8(QUrl::toPercentEncoding(seg));
-        return segments.join(u'/');
-    };
-    std::function<QString(QStandardItem *)> buildList = [&](QStandardItem *parent) {
-        QString html = u"<ul>"_s;
-        for (int i = 0; i < parent->rowCount(); ++i) {
-            QStandardItem *item = parent->child(i);
-            const QString title = item->text().toHtmlEscaped();
-            const auto [path, frag] = splitFragment(item->data(Qt::ToolTipRole).toString());
-            html += u"<li>"_s;
-            if (path.isEmpty()) {
-                html += u"<span>"_s + title + u"</span>"_s;
-            } else {
-                const QString resolved = resolveTocPath(path);
-                QString href = u"/"_s + encodePath(resolved);
-                if (!frag.isEmpty() && resolved == cleanRelPath(path))
-                    href += u"#" + QString::fromUtf8(QUrl::toPercentEncoding(frag));
-                html += u"<a href=\""_s + href.toHtmlEscaped() + u"\">"_s + title + u"</a>"_s;
-            }
-            if (item->hasChildren())
-                html += buildList(item);
-            html += u"</li>"_s;
-        }
-        html += u"</ul>"_s;
-        return html;
-    };
-
-    QString renditionsHtml;
-    if (m_renditions.size() > 1) {
-        renditionsHtml = u"<div class=\"og-renditions\">版本："_s;
-        for (int i = 0; i < m_renditions.size(); ++i) {
-            const QString title = m_renditions.at(i).title.toHtmlEscaped();
-            renditionsHtml += (i == m_currentRendition)
-                ? u"<strong>"_s + title + u"</strong> "_s
-                : u"<a href=\"/__epub_rendition?i="_s + QString::number(i) + u"\">"_s + title + u"</a> "_s;
-        }
-        renditionsHtml += u"</div>"_s;
-    }
-
-    // Checkbox hack: no JavaScript needed, and every tag is XML-closed so
-    // application/xhtml+xml pages stay well-formed.
-    return u"<input type=\"checkbox\" id=\"og-toc-toggle\" class=\"og-toc-toggle\"/>"
-           u"<label for=\"og-toc-toggle\" class=\"og-toc-button\">☰ 目录</label>"
-           u"<aside class=\"og-toc-sidebar\">"_s
-        + renditionsHtml + buildList(root) + u"</aside>"_s;
 }
 
 QString EpubReader::buildLibraryPanelHtml()
@@ -2274,7 +2304,8 @@ void EpubReader::loadPage(const QString &relPath)
     } else {
         // Viewport metrics not known yet (QML still laying out): deliver the
         // chapter unsliced; setViewportMetrics() will re-slice once it arrives.
-        setBusy(false);
+        m_sliceBusy = false;
+        refreshBusy();
         emit pagesReady({html}, {}, rel);
     }
 }
@@ -2298,7 +2329,8 @@ void EpubReader::startSlicing()
     if (m_currentChapterHtml.isEmpty() || m_pageW <= 0 || m_pageH <= 0 || m_fontPx <= 0)
         return;
     const quint64 generation = ++m_sliceGeneration;
-    setBusy(true);
+    m_sliceBusy = true;
+    refreshBusy();
 
     const QByteArray html = m_currentChapterHtml;
     SliceContext ctx;
@@ -2343,7 +2375,8 @@ void EpubReader::finishSlicing(const SliceResult &result, quint64 generation, co
 {
     if (generation != m_sliceGeneration)
         return; // superseded by a newer chapter/metrics change
-    setBusy(false);
+    m_sliceBusy = false;
+    refreshBusy();
     QVariantMap anchors;
     for (auto it = result.anchors.constBegin(); it != result.anchors.constEnd(); ++it)
         anchors.insert(it.key(), it.value());

@@ -1,0 +1,742 @@
+// NestRead main window. Layout/strings/constants mirror the former QML UI
+// (see qt/TECH_DESIGN.md §10); geometry that Qt computed from the screen is
+// fixed here and adjusted in Rust where the platform allows.
+
+import { ProgressIndicator, ScrollView, ListView } from "std-widgets.slint";
+// Embedded CJK fallback: registered with Slint's font collection at compile
+// time so UI text renders Chinese glyphs even where the platform font
+// fallback lacks CJK coverage (some Android ROMs).
+import "../../../fonts/DroidSansFallbackFull.ttf";
+
+export struct TocRow {
+    title: string,
+    link: string,
+    depth: int,
+    has-children: bool,
+    expanded: bool,
+}
+
+export struct LibraryRow {
+    name: string,
+    path: string,
+    is-dir: bool,
+    depth: int,
+    has-children: bool,
+    expanded: bool,
+}
+
+component FlatButton inherits Rectangle {
+    in property <string> label;
+    in property <color> fg;
+    in property <color> bg: transparent;
+    in property <length> font-size: 14px;
+    callback clicked();
+    horizontal-stretch: 0;
+    height: 36px;
+    border-radius: 4px;
+    background: touch.has-hover ? fg.with-alpha(0.12) : bg;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        label-text := Text {
+            text: label;
+            color: fg;
+            font-size: font-size;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component TreeRow inherits Rectangle {
+    in property <string> title;
+    in property <int> depth;
+    in property <bool> has-children;
+    in property <bool> expanded;
+    in property <bool> alt;
+    in property <bool> dark;
+    in property <length> row-h;
+    in property <int> font-px;
+    callback toggle();
+    callback activate();
+    height: row-h;
+    border-width: 1px;
+    border-color: dark ? #555555 : #808080;
+    background: main-touch.has-hover ? #d6c540 : (alt ? (dark ? #2e3036 : #eeeeee) : (dark ? #26282c : #f9f9f9));
+    animate background { duration: 80ms; }
+    main-touch := TouchArea {
+        x: 0px; width: parent.width;
+        clicked => { root.activate(); }
+        mouse-cursor: has-children ? pointer : default;
+    }
+    if has-children: Text {
+        text: expanded ? "▼" : "▶";
+        color: dark ? #e8e8e8 : #222222;
+        font-size: font-px * 1px;
+        x: 6px + depth * 18px;
+        y: (parent.height - self.height) / 2;
+        width: 26px;
+        horizontal-alignment: center;
+    }
+    if has-children: TouchArea {
+        x: 0px;
+        width: 6px + (depth + 1) * 18px;
+        height: parent.height;
+        clicked => { root.toggle(); }
+    }
+    Text {
+        text: title;
+        color: dark ? #e8e8e8 : #222222;
+        font-size: font-px * 1px;
+        x: 6px + depth * 18px + (has-children ? 18px : 0px);
+        width: max(0px, parent.width - self.x - 6px);
+        y: (parent.height - self.height) / 2;
+        vertical-alignment: center;
+        overflow: elide;
+        max-lines: 1;
+    }
+}
+
+export component AppWindow inherits Window {
+    in property <bool> dark;
+    in property <string> book-title;
+    in property <string> window-title: "NestRead";
+    // True only on Linux desktops: frameless window (CSD) so the book title
+    // is drawn by our own header (correct CJK rendering) instead of the
+    // compositor's server-side title bar, whose font stack may lack CJK.
+    in property <bool> no-frame-desktop;
+    in property <string> server-url;
+    in property <string> clock-text;
+    in property <bool> busy;
+    in property <string> center-label;
+    in property <bool> is-mobile;
+    in property <int> toc-font-size;
+    in property <[TocRow]> toc-rows;
+    in property <[LibraryRow]> library-rows;
+    in property <int> library-count;
+    in property <[string]> rendition-titles;
+    in property <int> current-rendition;
+    in property <bool> chrome-visible: true;
+    in-out property <bool> show-toc;
+    in-out property <bool> show-library;
+    in-out property <bool> show-rendition-dialog;
+    in-out property <bool> show-error-dialog;
+    in-out property <bool> show-about-dialog;
+    in property <string> error-text;
+    in property <styled-text> about-text;
+    in property <string> library-hint;
+    in property <image> page-image;
+    in property <image> flip-front-image;
+    in property <bool> flipping;
+    in property <bool> flip-forward;
+    in property <length> flip-front-width;
+    in property <float> flip-shade-opacity;
+    in property <bool> link-hovered;
+    in property <string> link-tooltip;
+    in property <length> link-tip-x;
+    in property <length> link-tip-y;
+
+    callback page-press(length, length);
+    callback page-release(length, length);
+    callback page-move(length, length);
+    callback wheel-turn(bool);
+    callback key-event(string) -> bool;
+    callback prev-page();
+    callback next-page();
+    callback font-inc();
+    callback font-dec();
+    callback toggle-dark();
+    callback toggle-fullscreen();
+    callback open-about();
+    callback open-renditions();
+    callback rendition-chosen(int);
+    callback about-link(string);
+    callback open-file();
+    callback open-folder();
+    callback server-clicked();
+    callback toggle-toc();
+    callback toggle-library();
+    callback toc-toggle(int);
+    callback toc-activate(string);
+    callback library-toggle(int);
+    callback library-activate(string);
+
+    visible: true;
+    no-frame: no-frame-desktop;
+    resize-border-width: no-frame-desktop ? 8px : 0px;
+    default-font-family: "Droid Sans Fallback";
+    title: window-title;
+    // No width/height here: a declared size would override the platform
+    // backend's real window size (on Android that breaks scaling/layout).
+    // Desktop initial size is set from Rust; mobile fills the screen.
+    min-width: 320px;
+    min-height: 240px;
+    background: dark ? #17181a : #e9e6e1;
+
+
+    out property <bool> compact: self.width <= 640px;
+    property <length> pad: compact ? 14px : 28px;
+    // Platform window insets (Android backend supplies real values;
+    // desktop reports zero).
+    property <length> safe-top: self.safe-area-insets.top;
+    property <length> safe-bottom: self.safe-area-insets.bottom;
+    property <color> page-bg: dark ? #202124 : #fff8f0;
+    property <color> page-fg: dark ? #e8e8e8 : #222222;
+    property <color> bar-bg: dark ? #2b2e33 : #ece7df;
+    property <length> header-h: is-mobile ? 46px + safe-top : 46px;
+    property <length> footer-h: is-mobile ? 44px + safe-bottom : 48px;
+    property <length> drawer-w: compact ? min(self.width * 0.85, 420px) : self.width * 0.38;
+    property <length> tree-row-h: max(compact ? 44px : 36px, toc-font-size * 1px * 1.5);
+    // Read by the Rust poll timer (30 ms): Slint `changed` handlers do not
+    // fire for the initial layout pass, so the timer synthesises the
+    // 250 ms-debounced metrics reports (mirrors the old QML metrics timer).
+    out property <length> content-w: page-area.width;
+    out property <length> content-h: page-area.height;
+
+    forward-focus: scope;
+
+    scope := FocusScope {
+        capture-key-pressed(event) => {
+            if (root.key-event(event.text)) {
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            // ----- EPage column: header / content / footer -----
+            if (chrome-visible || !compact): Rectangle {
+                height: header-h;
+                background: bar-bg;
+                WindowMoveArea {
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 4px;
+                    spacing: 4px;
+                    padding-top: safe-top;
+                    Text {
+                        min-width: 0px;
+                        text: book-title == "" ? "EPUB 阅读器" : book-title;
+                        color: page-fg;
+                        font-size: 16px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        max-lines: 1;
+                    }
+                    FlatButton {
+                        label: dark ? "日间" : "夜间";
+                        fg: page-fg;
+                        width: 52px;
+                        horizontal-stretch: 0;
+                        clicked => { root.toggle-dark(); }
+                    }
+                    if !compact && !is-mobile: FlatButton {
+                        label: "全屏";
+                        fg: page-fg;
+                        width: 52px;
+                        horizontal-stretch: 0;
+                        clicked => { root.toggle-fullscreen(); }
+                    }
+                    if rendition-titles.length > 1: FlatButton {
+                        label: "版本";
+                        fg: page-fg;
+                        width: 52px;
+                        horizontal-stretch: 0;
+                        clicked => { root.open-renditions(); }
+                    }
+                    FlatButton {
+                        label: "关于";
+                        fg: page-fg;
+                        width: 52px;
+                        horizontal-stretch: 0;
+                        clicked => { root.open-about(); }
+                    }
+                    if no-frame-desktop: FlatButton {
+                        label: "—";
+                        fg: page-fg;
+                        width: 40px;
+                        horizontal-stretch: 0;
+                        clicked => { root.minimized = true; }
+                    }
+                    if no-frame-desktop: FlatButton {
+                        label: root.maximized ? "❐" : "□";
+                        fg: page-fg;
+                        width: 40px;
+                        horizontal-stretch: 0;
+                        clicked => { root.maximized = !root.maximized; }
+                    }
+                    if no-frame-desktop: FlatButton {
+                        label: "✕";
+                        fg: page-fg;
+                        width: 40px;
+                        horizontal-stretch: 0;
+                        clicked => { root.close(); }
+                    }
+                }
+                }
+            }
+
+            // ----- Reading area -----
+            page-rect := Rectangle {
+                background: page-bg;
+                clip: true;
+                Image {
+                    x: pad;
+                    y: 0px;
+                    width: page-area.width;
+                    height: parent.height;
+                    source: page-image;
+                }
+                if flipping: Rectangle {
+                    x: flip-forward ? pad + page-area.width - flip-front-width : pad;
+                    y: 0px;
+                    width: flip-front-width;
+                    height: parent.height;
+                    clip: true;
+                    Image {
+                        x: flip-forward ? flip-front-width - page-area.width : 0px;
+                        y: 0px;
+                        width: page-area.width;
+                        height: parent.height;
+                        source: flip-front-image;
+                        }
+                    Rectangle {
+                        width: parent.width;
+                        height: parent.height;
+                        background: #000000;
+                        opacity: flip-shade-opacity;
+                    }
+                }
+                page-area := TouchArea {
+                    scroll-event(event) => {
+                        root.wheel-turn(event.delta-y < 0px);
+                        accept
+                    }
+                    x: pad;
+                    y: 0px;
+                    width: parent.width - 2 * pad;
+                    height: parent.height;
+                    mouse-cursor: link-hovered ? pointer : default;
+                    pointer-event(event) => {
+                        if (event.kind == PointerEventKind.down) {
+                            root.page-press(self.mouse-x, self.mouse-y);
+                        } else if (event.kind == PointerEventKind.up) {
+                            root.page-release(self.mouse-x, self.mouse-y);
+                        } else if (event.kind == PointerEventKind.move) {
+                            root.page-move(self.mouse-x, self.mouse-y);
+                        }
+                    }
+                }
+                if link-tooltip != "": Rectangle {
+                    x: min(link-tip-x, max(0px, page-rect.width - 230px));
+                    y: link-tip-y + 10px;
+                    width: 220px;
+                    height: tip-text.preferred-height + 10px;
+                    background: dark ? #333333 : #ffffe0;
+                    border-width: 1px;
+                    border-color: #808080;
+                    tip-text := Text {
+                        x: 5px; y: 5px;
+                        width: parent.width - 10px;
+                        text: link-tooltip;
+                        color: dark ? #e8e8e8 : #222222;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            if (chrome-visible || !compact): Rectangle {
+                height: footer-h;
+                background: bar-bg;
+                HorizontalLayout {
+                    padding-left: 4px;
+                    padding-right: 4px;
+                    spacing: compact ? 2px : 4px;
+                    padding-bottom: safe-bottom;
+                    FlatButton {
+                        label: "目录";
+                        fg: page-fg;
+                        horizontal-stretch: 0;
+                        width: compact ? 52px : 56px;
+                        height: compact ? 44px : 40px;
+                        clicked => { root.toggle-toc(); }
+                    }
+                    FlatButton {
+                        label: "书库";
+                        fg: page-fg;
+                        horizontal-stretch: 0;
+                        width: compact ? 52px : 56px;
+                        height: compact ? 44px : 40px;
+                        clicked => { root.toggle-library(); }
+                    }
+                    if rendition-titles.length > 1: FlatButton {
+                        label: "版本";
+                        fg: page-fg;
+                        width: compact ? 52px : 56px;
+                        height: compact ? 44px : 40px;
+                        clicked => { root.open-renditions(); }
+                    }
+                    FlatButton {
+                        label: "‹";
+                        fg: page-fg;
+                        horizontal-stretch: 0;
+                        width: compact ? 44px : 48px;
+                        height: compact ? 44px : 40px;
+                        clicked => { root.prev-page(); }
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: center-label;
+                        color: page-fg;
+                        font-size: 14px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        max-lines: 1;
+                    }
+                    FlatButton {
+                        label: "›";
+                        fg: page-fg;
+                        horizontal-stretch: 0;
+                        width: compact ? 44px : 48px;
+                        height: compact ? 44px : 40px;
+                        clicked => { root.next-page(); }
+                    }
+                    FlatButton {
+                        label: "A-";
+                        fg: page-fg;
+                        horizontal-stretch: 0;
+                        width: compact ? 42px : 48px;
+                        height: compact ? 44px : 40px;
+                        clicked => { root.font-dec(); }
+                    }
+                    FlatButton {
+                        label: "A+";
+                        fg: page-fg;
+                        horizontal-stretch: 0;
+                        width: compact ? 42px : 48px;
+                        height: compact ? 44px : 40px;
+                        clicked => { root.font-inc(); }
+                    }
+                }
+            }
+
+            // ----- Main window status strip (always visible) -----
+            Rectangle {
+                height: is-mobile ? 32px + safe-bottom : 30px;
+                background: bar-bg;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 10px;
+                    padding-bottom: safe-bottom;
+                    if busy: ProgressIndicator {
+                        width: 18px;
+                        height: 18px;
+                        indeterminate: true;
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        status-label := Text {
+                            width: parent.width;
+                            height: parent.height;
+                            text: book-title == "" ? "就绪" : book-title;
+                            color: page-fg;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            max-lines: 1;
+                        }
+                        TouchArea {
+                            width: parent.width;
+                            height: parent.height;
+                            clicked => { root.server-clicked(); }
+                        }
+                    }
+                    if root.width > 480px: Text {
+                        text: clock-text;
+                        color: page-fg;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        // ----- TOC drawer -----
+        if show-toc: Rectangle {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            background: #66000000;
+            TouchArea {
+                width: parent.width; height: parent.height;
+                clicked => { show-toc = false; }
+            }
+        }
+        if show-toc: Rectangle {
+            x: 0px; y: 0px;
+            width: drawer-w;
+            height: parent.height;
+            background: page-bg;
+            VerticalLayout {
+                padding: 8px;
+                spacing: 6px;
+                HorizontalLayout {
+                    Text {
+                        text: "目录";
+                        color: page-fg;
+                        font-size: toc-font-size * 1px;
+                        vertical-alignment: center;
+                    }
+                    FlatButton {
+                        label: "✕";
+                        fg: page-fg;
+                        width: 36px;
+                        clicked => { show-toc = false; }
+                    }
+                }
+                ListView {
+                    for row[idx] in toc-rows: TreeRow {
+                        title: row.title;
+                        depth: row.depth;
+                        has-children: row.has-children;
+                        expanded: row.expanded;
+                        alt: mod(idx, 2) == 1;
+                        dark: root.dark;
+                        row-h: tree-row-h;
+                        font-px: toc-font-size;
+                        toggle => { root.toc-toggle(idx); }
+                        activate => { root.toc-activate(row.link); }
+                    }
+                }
+            }
+        }
+
+        // ----- Library drawer -----
+        if show-library: Rectangle {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            background: #66000000;
+            TouchArea {
+                width: parent.width; height: parent.height;
+                clicked => { show-library = false; }
+            }
+        }
+        if show-library: Rectangle {
+            x: parent.width - drawer-w;
+            y: 0px;
+            width: drawer-w;
+            height: parent.height;
+            background: page-bg;
+            VerticalLayout {
+                padding: 8px;
+                spacing: 6px;
+                HorizontalLayout {
+                    Text {
+                        text: "书库";
+                        color: page-fg;
+                        font-size: toc-font-size * 1px;
+                        vertical-alignment: center;
+                    }
+                    FlatButton {
+                        label: "✕";
+                        fg: page-fg;
+                        width: 36px;
+                        clicked => { show-library = false; }
+                    }
+                }
+                if library-count == 0: Text {
+                    text: library-hint;
+                    color: page-fg;
+                    font-size: max(14px, toc-font-size * 1px);
+                    wrap: word-wrap;
+                }
+                ListView {
+                    for row[idx] in library-rows: TreeRow {
+                        title: row.name;
+                        depth: row.depth;
+                        has-children: row.has-children;
+                        expanded: row.expanded;
+                        alt: mod(idx, 2) == 1;
+                        dark: root.dark;
+                        row-h: tree-row-h;
+                        font-px: toc-font-size;
+                        toggle => { root.library-toggle(idx); }
+                        activate => { if (!row.is-dir) { root.library-activate(row.path); } }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    FlatButton {
+                        label: "打开文件…";
+                        fg: page-fg;
+                        width: 110px;
+                        horizontal-stretch: 0;
+                        height: compact ? 44px : 40px;
+                        clicked => { root.open-file(); }
+                    }
+                    FlatButton {
+                        label: "选择文件夹…";
+                        fg: page-fg;
+                        width: 110px;
+                        horizontal-stretch: 0;
+                        height: compact ? 44px : 40px;
+                        clicked => { root.open-folder(); }
+                    }
+                }
+            }
+        }
+
+        // ----- Rendition dialog -----
+        if show-rendition-dialog: Rectangle {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            background: #66000000;
+            TouchArea { clicked => { show-rendition-dialog = false; } }
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: min(parent.width * 0.9, 420px);
+                height: rend-col.preferred-height + 68px;
+                background: dark ? #26282c : #f5f5f5;
+                border-radius: 6px;
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    Text { text: "选择版本"; color: page-fg; font-size: 16px; }
+                    rend-col := VerticalLayout {
+                        spacing: 6px;
+                        for title[idx] in rendition-titles: FlatButton {
+                            label: (idx == current-rendition ? "✓ " : "") + title;
+                            fg: page-fg;
+                            height: compact ? 44px : 38px;
+                            clicked => { root.rendition-chosen(idx); }
+                        }
+                        Text {
+                            text: "不同版本可能有不同的排版、目录与内容。";
+                            color: page-fg;
+                            wrap: word-wrap;
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        FlatButton {
+                            label: "取消";
+                            fg: page-fg;
+                            width: 64px;
+                            clicked => { show-rendition-dialog = false; }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ----- Error dialog -----
+        if show-error-dialog: Rectangle {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            background: #66000000;
+            TouchArea { clicked => { show-error-dialog = false; } }
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: min(parent.width * 0.9, 440px);
+                height: err-col.preferred-height + 56px;
+                background: dark ? #26282c : #f5f5f5;
+                border-radius: 6px;
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 10px;
+                    err-col := VerticalLayout {
+                        spacing: 10px;
+                        Text { text: "打开失败"; color: page-fg; font-size: 16px; }
+                        Text {
+                            text: error-text;
+                            color: page-fg;
+                            font-size: 14px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        FlatButton {
+                            label: "确定";
+                            fg: page-fg;
+                            width: 64px;
+                            height: compact ? 44px : 38px;
+                            clicked => { show-error-dialog = false; }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ----- About dialog -----
+        if show-about-dialog: Rectangle {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            background: #66000000;
+            TouchArea { clicked => { show-about-dialog = false; } }
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: min(root.width * (compact ? 0.94 : 0.9), compact ? 560px : 640px);
+                height: min(root.height * (root.height < 420px ? 0.94 : (compact ? 0.92 : 0.85)), 620px);
+                background: dark ? #26282c : #f5f5f5;
+                border-radius: 6px;
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 10px;
+                    Text { text: "关于"; color: page-fg; font-size: 16px; }
+                    ScrollView {
+                        VerticalLayout {
+                            StyledText {
+                                text: about-text;
+                                default-color: page-fg;
+                                default-font-size: 15px;
+                                link-color: #1976d2;
+                                link-clicked(link) => { root.about-link(link); }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        FlatButton {
+                            label: "确定";
+                            fg: page-fg;
+                            width: 64px;
+                            height: compact ? 44px : 38px;
+                            clicked => { show-about-dialog = false; }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ----- Busy overlay -----
+        if busy: Rectangle {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            background: #66000000;
+            TouchArea { }
+            VerticalLayout {
+                alignment: center;
+                spacing: 8px;
+                HorizontalLayout {
+                    alignment: center;
+                    ProgressIndicator {
+                        width: 44px;
+                        height: 44px;
+                        indeterminate: true;
+                    }
+                }
+                Text {
+                    text: "正在打开…";
+                    color: #ffffff;
+                    font-size: 15px;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+    }
+}

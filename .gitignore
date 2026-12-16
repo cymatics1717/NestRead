@@ -2,3 +2,10 @@ build/
 .qtcreator/
 *.user
 *.user.*
+target/
+# wasm-bindgen generated output (regenerate with the commands in README.md)
+web/nestread_app.js
+web/nestread_app.d.ts
+web/*.wasm
+web/*.wasm.d.ts
+rust/target

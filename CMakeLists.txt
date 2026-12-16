@@ -1,75 +1,43 @@
+# NestRead monorepo — unified build for both implementations:
+#   qt/    C++/Qt 6 implementation (CMake, built via add_subdirectory)
+#   rust/  Rust/Slint implementation (driven through Cargo)
+#
+# Independent builds (recommended for single-implementation work):
+#   cmake -S qt   -B build/qt   ...   # Qt only
+#   cargo build --manifest-path rust/Cargo.toml   # Rust only
+#
+# Unified build:
+#   cmake -S . -B build -DNESTREAD_BUILD_QT=ON -DNESTREAD_BUILD_RUST=ON \
+#         -DCMAKE_PREFIX_PATH=/path/to/Qt/6.12.1/gcc_64
+#   cmake --build build -j
+# Either side can be switched off:
+#   -DNESTREAD_BUILD_QT=OFF    (no Qt installation required)
+#   -DNESTREAD_BUILD_RUST=OFF  (no cargo required)
+
 cmake_minimum_required(VERSION 3.16)
+project(NestReadMonorepo LANGUAGES NONE)
 
-project(NestRead VERSION 0.2.0 LANGUAGES C CXX)
-set(CMAKE_AUTOUIC ON)
-set(CMAKE_AUTOMOC ON)
-set(CMAKE_AUTORCC ON)
+option(NESTREAD_BUILD_QT "Build the C++/Qt implementation (qt/)" ON)
+option(NESTREAD_BUILD_RUST "Build the Rust implementation (rust/) via Cargo" ON)
 
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_STANDARD 17)
-
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core CorePrivate Quick Xml Network HttpServer Concurrent)
-qt_standard_project_setup(REQUIRES 6.5)
-
-# QML files are loaded from res.qrc (qrc:/qml/...). No qt_add_qml_module():
-# registering the same files twice only bloated the binary.
-# WebAssembly has no system fonts (Qt ships only DejaVu), so bundle a CJK
-# fallback font for that target only; desktop/mobile use their system fonts.
-set(NESTREAD_EXTRA_RESOURCES "")
-if(CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
-    list(APPEND NESTREAD_EXTRA_RESOURCES fonts/fonts.qrc)
+if(NESTREAD_BUILD_QT)
+    add_subdirectory(qt)
 endif()
 
-qt_add_executable(appnestread
-    main.cpp epubreader.hpp epubreader.cpp
-    res.qrc
-    ${NESTREAD_EXTRA_RESOURCES}
-)
-
-set_target_properties(appnestread PROPERTIES
-    WIN32_EXECUTABLE TRUE
-    MACOSX_BUNDLE TRUE
-)
-
-target_link_libraries(appnestread
-    PRIVATE Qt6::CorePrivate Qt6::Quick Qt6::Xml Qt6::Network Qt6::HttpServer Qt6::Concurrent
-)
-
-if(CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
-    # Reading a picked file (weblocalfile: Blob) blocks the calling thread
-    # on a JS promise. That needs JSPI or Asyncify 1; the wasm_multithread
-    # kit ships with wasm-jspi disabled, so enable Asyncify 1 here (works
-    # in every browser, unlike JSPI). -Os follows Qt's own helper: Asyncify
-    # instrumentation of unoptimized Debug code can otherwise exceed
-    # wasm's per-function local limits.
-    target_link_options(appnestread PRIVATE "SHELL:-s ASYNCIFY" "-Os")
-endif()
-
-if(ANDROID)
-    # Pin the deployment so CLI builds (see README) are reproducible and do
-    # not drift with whatever SDK platforms happen to be installed: the
-    # machine this was verified on has android-37 installed, which would
-    # otherwise silently become compile/target SDK 37.
-    math(EXPR NESTREAD_ANDROID_VERSION_CODE
-         "${PROJECT_VERSION_MAJOR} * 10000 + ${PROJECT_VERSION_MINOR} * 100 + ${PROJECT_VERSION_PATCH}")
-    set_target_properties(appnestread PROPERTIES
-        QT_ANDROID_PACKAGE_NAME "com.nestwhile.nestread"
-        QT_ANDROID_APP_NAME "NestRead"
-        QT_ANDROID_APP_ICON "@mipmap/ic_launcher"
-        QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/android"
-        QT_ANDROID_MIN_SDK_VERSION 28
-        QT_ANDROID_COMPILE_SDK_VERSION 36
-        QT_ANDROID_TARGET_SDK_VERSION 36
-        QT_ANDROID_SDK_BUILD_TOOLS_REVISION "36.0.0"
-        QT_ANDROID_VERSION_CODE ${NESTREAD_ANDROID_VERSION_CODE}
-        QT_ANDROID_VERSION_NAME "${PROJECT_VERSION}"
-        # Books are opened through the system picker (SAF grants), never by
-        # scanning shared storage directly, so no storage permission is
-        # requested from the OS. (Qt's property format is the internal
-        # "name;<permission>" entry; Qt modules still add their own
-        # default WRITE_EXTERNAL_STORAGE, which is a no-op on Android 10+.)
-        QT_ANDROID_PERMISSIONS "name\\;android.permission.INTERNET"
-    )
-    qt_android_generate_deployment_settings(appnestread)
-    install(TARGETS appnestread DESTINATION .)
+if(NESTREAD_BUILD_RUST)
+    find_program(NESTREAD_CARGO_EXE cargo)
+    if(NOT NESTREAD_CARGO_EXE)
+        message(FATAL_ERROR
+            "NESTREAD_BUILD_RUST=ON but `cargo` was not found in PATH. "
+            "Install Rust via https://rustup.rs or pass -DNESTREAD_BUILD_RUST=OFF.")
+    endif()
+    # Cargo is incremental itself, so an ALWAYS custom target is cheap on
+    # no-change rebuilds. Debug/Release follows the CMake configuration.
+    add_custom_target(nestread_rust ALL
+        COMMAND ${NESTREAD_CARGO_EXE} build
+                --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/rust/Cargo.toml
+                $<$<CONFIG:Release>:--release>
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/rust
+        COMMENT "Building Rust implementation (cargo)"
+        VERBATIM)
 endif()

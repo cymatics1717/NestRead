@@ -1,0 +1,50 @@
+[package]
+name = "nestread-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NestRead desktop/mobile/web app (Slint UI over nestread-core)"
+
+[[bin]]
+name = "nestread"
+path = "src/main.rs"
+
+[lib]
+name = "nestread_app"
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+nestread-core.workspace = true
+slint = { version = "1", default-features = false, features = [
+    "std",
+    "compat-1-18",
+    "backend-winit",
+    "renderer-femtovg",
+    "backend-android-activity-06",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "6"
+tiny_http = "0.12"
+pulldown-cmark = "0.13"
+percent-encoding = "2"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
+rfd = "0.15"
+open = "5"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = [
+    "Document", "Element", "HtmlElement", "HtmlInputElement", "File", "FileList", "Blob",
+    "Event", "EventTarget", "Window",
+] }
+js-sys = "0.3"
+
+[build-dependencies]
+slint-build = "1"
