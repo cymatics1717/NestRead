@@ -1,5 +1,7 @@
 #pragma once
 
+#include <memory>
+
 #include <QHash>
 #include <QHttpServer>
 #include <QImage>
@@ -68,6 +70,10 @@ public:
         bool ok = false;
         QString error;
         QString sourcePath;
+        // Whole-book bytes when the source cannot be reopened by path on
+        // other threads (WebAssembly weblocalfile: blobs). Empty on
+        // desktop/Android, where entries are read lazily from sourcePath.
+        QByteArray sourceData;
         QHash<QString, QString> entries; // virtual path -> zip entry name
         QString title;
         QString version;
@@ -123,6 +129,8 @@ signals:
 
 private:
     void initServer();
+    void finishParse(const ParsedBook &book, quint64 generation, int chapter);
+    void finishSlicing(const SliceResult &result, quint64 generation, const QString &rel);
     void applyBook(const ParsedBook &book, int startChapter);
     void applyLibrary(const QList<LibraryEntry> &entries);
     void loadPage(const QString &relPath);
@@ -142,9 +150,12 @@ private:
 
     QStandardItemModel *m_tocModel = nullptr;
     QStandardItemModel *m_epubModel = nullptr;
-    QHttpServer m_httpServer;
+    // Pointer so no QHttpServer (and its QWebSocketServer member) is
+    // constructed where a listening server is impossible (WebAssembly).
+    std::unique_ptr<QHttpServer> m_httpServer;
 
     QString m_bookSourcePath;          // .epub file on disk (zip is read lazily)
+    QByteArray m_bookSourceData;       // in-memory book bytes (WebAssembly only)
     QHash<QString, QString> m_entries; // virtual path -> zip entry name
     QHash<QString, QByteArray> m_entryCache;
     QList<QString> m_entryCacheOrder; // LRU, oldest first

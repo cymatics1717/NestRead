@@ -26,6 +26,17 @@ cmake --build build -j
 
 Android 构建使用 Qt for Android 工具链配置 CMake 即可（`CMakeLists.txt` 已生成 deployment settings），尚未在真实设备验证；详见技术设计文档的平台说明。
 
+### WebAssembly 构建
+
+使用 Qt 的 `wasm_multithread`（或 singlethread）kit 并设置 `EMSDK` 环境变量指向 Emscripten 后照常配置 CMake 即可；`CMakeLists.txt` 会为 Emscripten 目标启用 Asyncify 并打包内置中文字体（`fonts/`，因 Wasm 运行时没有系统字体、默认仅有 DejaVu 而中文会显示为方框）。
+
+注意事项：
+
+- **部署响应头**：`wasm_multithread` kit 需要同源隔离，静态服务器必须返回 `Cross-Origin-Opener-Policy: same-origin` 与 `Cross-Origin-Embedder-Policy: require-corp`，否则页面停在 Loading；singlethread kit 无此要求；
+- **打开书籍**：通过文件选择对话框或拖放 `.epub` 到画布（文件以 `weblocalfile:` Blob 形式提供）；整本书会一次性读入内存、解析与分页在主线程同步执行（大章节时界面可能短暂无响应）；
+- **浏览器预览不可用**：浏览器页面不能监听 TCP 端口，本地 HTTP 预览服务在 Wasm 上自动禁用，状态栏不显示服务器地址；
+- **编码**：UTF-8/UTF-16 与 GBK、Big5（简/繁）章节按声明解码；Shift-JIS/EUC-JP/EUC-KR 尚未解码。
+
 ## 使用方式
 
 - **打开书**：拖放 `.epub` 文件到窗口、点「书库 → 打开文件」、在书库抽屉里点选，或从命令行传入路径；

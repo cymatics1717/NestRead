@@ -1,4 +1,5 @@
 #include <QBuffer>
+#include <QFontDatabase>
 #include <QGuiApplication>
 #include <QImage>
 #include <QNetworkAccessManager>
@@ -116,6 +117,31 @@ int main(int argc, char *argv[])
         "%{message}");
 
     QGuiApplication app(argc, argv);
+
+#if defined(Q_OS_WASM)
+    // Qt for WebAssembly exposes no system fonts to FreeType: the font
+    // database contains only the bundled DejaVu faces (no CJK glyphs), so
+    // every Chinese character rendered as tofu before. Register the CJK
+    // fallback font shipped in fonts.qrc and append it to the application
+    // font's family list (DejaVu metrics stay first for Latin text; the
+    // slicer picks the same families up via QGuiApplication::font()).
+    if (const int fontId = QFontDatabase::addApplicationFont(
+            QStringLiteral(":/fonts/DroidSansFallbackFull.ttf"));
+        fontId >= 0) {
+        const QStringList families = QFontDatabase::applicationFontFamilies(fontId);
+        if (!families.isEmpty()) {
+            QFont appFont = QGuiApplication::font();
+            QStringList wanted = appFont.families();
+            for (const QString &family : families) {
+                if (!wanted.contains(family))
+                    wanted.append(family);
+            }
+            appFont.setFamilies(wanted);
+            QGuiApplication::setFont(appFont);
+        }
+    }
+#endif
+
     app.setOrganizationName(QStringLiteral("nestwhile"));
     app.setOrganizationDomain(QStringLiteral("https://www.nestwhile.com/"));
     app.setApplicationName(QStringLiteral("Epub Reader"));

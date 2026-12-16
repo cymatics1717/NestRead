@@ -1,4 +1,5 @@
 #include "epubreader.hpp"
+#include "legacycodec_tables.h"
 
 #include <functional>
 #include <memory>
@@ -58,6 +59,140 @@ QString cleanRelPath(const QString &p)
     while (c.startsWith(u'/'))
         c.remove(0, 1);
     return c == u"."_s ? QString() : c;
+}
+
+// Two-byte legacy decoding via the generated grids in legacycodec_tables.h
+// (GBK: leads 0x81-0xFE, trails 0x40-0xFE except 0x7F; Big5: leads
+// 0xA1-0xF9, trails 0x40-0x7E then 0xA1-0xFE). trailIndex maps a trail byte
+// to its column, or -1 when the byte cannot be a trail byte.
+QString decodeTwoByteGrid(const QByteArray &data, const uint16_t *table, int leadMin,
+                          int leadMax, int trailCount,
+                          const std::function<int(unsigned char)> &trailIndex)
+{
+    QString out;
+    out.reserve(data.size());
+    for (qsizetype i = 0; i < data.size();) {
+        const unsigned char b0 = static_cast<unsigned char>(data.at(i));
+        if (b0 < 0x80) {
+            out.append(QChar(b0));
+            ++i;
+            continue;
+        }
+        uint16_t cp = 0xFFFF;
+        if (b0 >= leadMin && b0 <= leadMax && i + 1 < data.size()) {
+            const int col = trailIndex(static_cast<unsigned char>(data.at(i + 1)));
+            if (col >= 0)
+                cp = table[(b0 - leadMin) * trailCount + col];
+        }
+        if (cp != 0xFFFF) {
+            out.append(QChar(cp));
+            i += 2;
+        } else {
+            out.append(QChar(0xFFFD));
+            ++i; // resync at the next byte
+        }
+    }
+    return out;
+}
+
+QString decodeWindows1252(const QByteArray &data)
+{
+    // 0x80-0x9F differ from Latin-1; 0xA0-0xFF are identity. Undefined
+    // slots (0x81, 0x8D, 0x8F, 0x90, 0x9D) keep their C1 control code.
+    static const uint16_t kHigh[32] = {
+        0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+        0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+        0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+        0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178,
+    };
+    QString out;
+    out.reserve(data.size());
+    for (const char ch : data) {
+        const unsigned char b = static_cast<unsigned char>(ch);
+        out.append(QChar(b >= 0x80 && b < 0xA0 ? kHigh[b - 0x80] : uint16_t(b)));
+    }
+    return out;
+}
+
+// Decode a chapter's raw bytes. Most EPUBs are UTF-8, but many Chinese
+// books ship GBK/Big5 XHTML; blindly assuming UTF-8 turns those into
+// replacement-character garbage. The XML declaration / meta charset in
+// the first kilobyte is ASCII-compatible in all of these encodings, so it
+// can be sniffed before decoding. GBK/Big5 use the generated tables:
+// QStringDecoder has no GB18030/Big5 converter without ICU, which the
+// WebAssembly Qt builds do not ship. Shift-JIS/EUC-JP/EUC-KR chapters are
+// not decoded yet and fall back to UTF-8.
+QString decodeChapterText(const QByteArray &data)
+{
+    if (data.isEmpty())
+        return {};
+    if (data.startsWith("\xEF\xBB\xBF"))
+        return QString::fromUtf8(data.constData() + 3, data.size() - 3);
+    if (data.startsWith("\xFF\xFE") || data.startsWith("\xFE\xFF")) {
+        // QString::fromUtf16 swaps on the BOM itself; skip it afterwards.
+        QString s = QString::fromUtf16(reinterpret_cast<const char16_t *>(data.constData()),
+                                       data.size() / 2);
+        if (!s.isEmpty() && s.at(0) == QChar(0xFEFF))
+            s.remove(0, 1);
+        return s;
+    }
+
+    const QString head = QString::fromLatin1(data.left(1024)).toLower();
+    static const QRegularExpression xmlDecl(R"(<\?xml[^>]*encoding\s*=\s*["']([^"']+)["'])");
+    static const QRegularExpression metaCharset(R"(<meta[^>]+charset\s*=\s*["']?\s*([a-z0-9_\-]+))");
+    static const QRegularExpression metaContentType(R"raw(<meta[^>]+content\s*=\s*["'][^"']*?charset=([a-z0-9_\-]+))raw");
+    QString enc;
+    if (const auto m = xmlDecl.match(head); m.hasMatch())
+        enc = m.captured(1);
+    else if (const auto m = metaCharset.match(head); m.hasMatch())
+        enc = m.captured(1);
+    else if (const auto m = metaContentType.match(head); m.hasMatch())
+        enc = m.captured(1);
+
+    if (enc.isEmpty() || enc == u"utf-8"_s || enc == u"utf8"_s)
+        return QString::fromUtf8(data);
+
+    if (enc == u"gbk"_s || enc == u"gb2312"_s || enc == u"gb_2312-80"_s
+        || enc == u"gb18030"_s || enc == u"x-gbk"_s || enc == u"cp936"_s || enc == u"windows-936"_s) {
+        // GB18030 four-byte sequences are not decoded (rare in books);
+        // everything else is in the GBK grid. 0x80 is the euro sign here.
+        return decodeTwoByteGrid(data, kGbkTable, kGbkLeadMin, 0xFE, kGbkTrailCount,
+                                 [](unsigned char trail) {
+                                     if (trail < 0x40 || trail == 0x7F || trail > 0xFE)
+                                         return -1;
+                                     return trail < 0x7F ? trail - 0x40 : trail - 0x41;
+                                 });
+    }
+    if (enc == u"big5"_s || enc == u"big5-hkscs"_s || enc == u"big5eten"_s || enc == u"cp950"_s) {
+        return decodeTwoByteGrid(data, kBig5Table, kBig5LeadMin, 0xF9, kBig5TrailCount,
+                                 [](unsigned char trail) {
+                                     if (trail >= 0x40 && trail <= 0x7E)
+                                         return trail - 0x40;
+                                     if (trail >= 0xA1 && trail <= 0xFE)
+                                         return 0x3F + trail - 0xA1;
+                                     return -1;
+                                 });
+    }
+    if (enc == u"iso-8859-1"_s || enc == u"latin1"_s || enc == u"windows-1252"_s
+        || enc == u"cp1252"_s || enc == u"iso8859-1"_s)
+        return decodeWindows1252(data);
+
+    return QString::fromUtf8(data);
+}
+
+// Basename without directory/extension, using plain string surgery only.
+// Used for the in-memory (WebAssembly) source path, which must never be
+// handed to QFileInfo on a worker thread (see startParse()).
+QString baseNameNoExtension(const QString &path)
+{
+    QString name = path;
+    const int slash = name.lastIndexOf(u'/');
+    if (slash >= 0)
+        name = name.mid(slash + 1);
+    const int dot = name.lastIndexOf(u'.');
+    if (dot > 0)
+        name = name.left(dot);
+    return name;
 }
 
 QPair<QString, QString> splitFragment(const QString &s)
@@ -155,37 +290,57 @@ bool parseXmlBytes(const QByteArray &data, QDomDocument &doc)
 {
     if (data.isEmpty())
         return false;
+    // Decode first: QDom's byte-stream reader only honors UTF-8/UTF-16, so
+    // GBK/Big5/... container.xml, OPF, nav and NCX files would garble.
+    const QString text = decodeChapterText(data);
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-    return static_cast<bool>(doc.setContent(data, QDomDocument::ParseOption::UseNamespaceProcessing));
+    return static_cast<bool>(doc.setContent(text, QDomDocument::ParseOption::UseNamespaceProcessing));
 #else
-    return doc.setContent(data, true);
+    return doc.setContent(text, true);
 #endif
 }
 
 // Lazy zip access: nothing is extracted to disk. Each read opens the source
 // zip and decompresses exactly one entry; `entries` maps the clean virtual
-// path to the actual zip entry name.
-QByteArray zipReadEntry(const QString &sourcePath, const QString &entryName)
+// path to the actual zip entry name. When `sourceData` is non-empty the zip
+// is read from memory instead of by path: on WebAssembly the selected file
+// is a weblocalfile: Blob that must not be reopened from worker threads
+// (doing so aborts with "invalid handle" in the emval layer).
+QByteArray zipReadEntry(const QString &sourcePath, const QByteArray &sourceData,
+                        const QString &entryName)
 {
-    if (sourcePath.isEmpty() || entryName.isEmpty())
+    if (entryName.isEmpty())
+        return {};
+    if (!sourceData.isEmpty()) {
+        QByteArray copy = sourceData; // QBuffer wants a mutable ref; never written
+        QBuffer buffer(&copy);
+        if (!buffer.open(QIODevice::ReadOnly))
+            return {};
+        QZipReader zip(&buffer);
+        return zip.fileData(entryName);
+    }
+    if (sourcePath.isEmpty())
         return {};
     QZipReader zip(sourcePath);
     return zip.fileData(entryName);
 }
 
-QByteArray zipReadVirtual(const QString &sourcePath, const QHash<QString, QString> &entries,
+QByteArray zipReadVirtual(const QString &sourcePath, const QByteArray &sourceData,
+                          const QHash<QString, QString> &entries,
                           const QString &relPath)
 {
     const auto it = entries.constFind(cleanRelPath(relPath));
-    return it == entries.constEnd() ? QByteArray{} : zipReadEntry(sourcePath, it.value());
+    return it == entries.constEnd() ? QByteArray{}
+                                    : zipReadEntry(sourcePath, sourceData, it.value());
 }
 
-QVariant imageFromVirtual(const QString &sourcePath, const QHash<QString, QString> &entries,
+QVariant imageFromVirtual(const QString &sourcePath, const QByteArray &sourceData,
+                          const QHash<QString, QString> &entries,
                           const QUrl &url)
 {
     if (url.scheme() != u"epub"_s)
         return {};
-    const QByteArray bytes = zipReadVirtual(sourcePath, entries, url.path());
+    const QByteArray bytes = zipReadVirtual(sourcePath, sourceData, entries, url.path());
     if (bytes.isEmpty())
         return {};
     QImage image;
@@ -291,13 +446,27 @@ QList<EpubReader::TocEntry> parseNcxBytes(const QByteArray &data, const QString 
     return parseNcxPoints(maps.first(), ncxDirRel);
 }
 
-EpubReader::ParsedBook parseBookFiles(const QString &sourcePath, const QString &overrideOpfRel = {})
+EpubReader::ParsedBook parseBookFiles(const QString &sourcePath, const QByteArray &sourceData = {},
+                                       const QString &overrideOpfRel = {})
 {
     EpubReader::ParsedBook book;
     book.sourcePath = sourcePath;
+    book.sourceData = sourceData;
 
-    QZipReader zip(sourcePath);
-    if (!zip.isReadable()) {
+    // Buffer must outlive zip (declared first, destroyed last).
+    QByteArray bufferData = sourceData;
+    QBuffer buffer(&bufferData);
+    std::unique_ptr<QZipReader> zipHolder;
+    QZipReader *zipPtr = nullptr;
+    if (!sourceData.isEmpty()) {
+        if (buffer.open(QIODevice::ReadOnly))
+            zipPtr = new QZipReader(&buffer);
+    } else {
+        zipPtr = new QZipReader(sourcePath);
+    }
+    zipHolder.reset(zipPtr);
+    QZipReader &zip = *zipHolder;
+    if (!zipHolder || !zip.isReadable()) {
         book.error = u"无法打开 EPUB 文件（不是有效的 ZIP）: "_s + sourcePath;
         return book;
     }
@@ -432,7 +601,8 @@ EpubReader::ParsedBook parseBookFiles(const QString &sourcePath, const QString &
         return book;
     }
     if (book.title.isEmpty())
-        book.title = QFileInfo(sourcePath).completeBaseName();
+        book.title = sourceData.isEmpty() ? QFileInfo(sourcePath).completeBaseName()
+                                           : baseNameNoExtension(sourcePath);
 
     // EPUB 3: manifest item with properties="nav". EPUB 2: spine@toc -> NCX.
     QString navRel, ncxRel;
@@ -523,6 +693,7 @@ struct SliceEntryCache {
 
 struct SliceContext {
     QString sourcePath;
+    QByteArray sourceData; // non-empty on WebAssembly: read zip from memory
     QHash<QString, QString> entries;
     QUrl baseUrl;          // epub:///chapter-dir/
     QString chapterDirRel; // virtual directory of the chapter ("" for root)
@@ -536,7 +707,7 @@ QByteArray zipReadVirtualCached(const SliceContext &ctx, const QString &relPath)
 {
     const QString rel = cleanRelPath(relPath);
     if (!ctx.cache)
-        return zipReadVirtual(ctx.sourcePath, ctx.entries, rel);
+        return zipReadVirtual(ctx.sourcePath, ctx.sourceData, ctx.entries, rel);
     static constexpr qsizetype budget = 64 * 1024 * 1024;
     SliceEntryCache &cache = *ctx.cache;
     QMutexLocker locker(&cache.mutex);
@@ -545,7 +716,7 @@ QByteArray zipReadVirtualCached(const SliceContext &ctx, const QString &relPath)
         cache.order.append(rel);
         return it.value();
     }
-    QByteArray data = zipReadVirtual(ctx.sourcePath, ctx.entries, rel);
+    QByteArray data = zipReadVirtual(ctx.sourcePath, ctx.sourceData, ctx.entries, rel);
     if (data.size() > budget)
         return data;
     while (!cache.order.isEmpty() && cache.bytes + data.size() > budget) {
@@ -934,7 +1105,7 @@ EpubReader::SliceResult sliceChapterPages(const QByteArray &htmlBytes, const Sli
     const int pageW = ctx.pageW;
     const int pageH = ctx.pageH;
     EpubReader::SliceResult result;
-    const QString whole = QString::fromUtf8(htmlBytes);
+    const QString whole = decodeChapterText(htmlBytes);
     if (pageW <= 0 || pageH <= 0) {
         result.pages = {whole};
         return result;
@@ -949,10 +1120,13 @@ EpubReader::SliceResult sliceChapterPages(const QByteArray &htmlBytes, const Sli
 
     QDomDocument dom;
     bool ok = false;
+    // Parse the decoded text, not the raw bytes: the byte-stream reader
+    // ignores legacy encodings (GBK/Big5/Shift-JIS chapters garbled).
+    const QString chapterText = decodeChapterText(htmlBytes);
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-    ok = static_cast<bool>(dom.setContent(htmlBytes, QDomDocument::ParseOption::Default));
+    ok = static_cast<bool>(dom.setContent(chapterText, QDomDocument::ParseOption::Default));
 #else
-    ok = dom.setContent(htmlBytes);
+    ok = dom.setContent(chapterText);
 #endif
     QDomElement body;
     if (ok) {
@@ -1145,7 +1319,6 @@ EpubReader::EpubReader(QObject *parent)
     : QObject(parent)
     , m_tocModel(new QStandardItemModel(this))
     , m_epubModel(new QStandardItemModel(this))
-    , m_httpServer(this)
 {
     s_activeReader = this;
     if (!s_resourceProviderInstalled) {
@@ -1161,8 +1334,16 @@ EpubReader::EpubReader(QObject *parent)
     m_tocModel->setHorizontalHeaderLabels({u"目录"_s});
     m_epubModel->setHorizontalHeaderLabels({u"书库"_s});
 
+#if defined(Q_OS_WASM)
+    // A browser page cannot listen on a TCP/WebSocket port, so the local
+    // preview server does not exist on this platform. m_serverUrl stays
+    // empty and the status bar simply shows no URL. (Attempting to listen
+    // anyway only produced "WebSocket servers are not supported" warnings.)
+    qInfo() << "local EPUB preview server is not available on WebAssembly";
+#else
+    m_httpServer = std::make_unique<QHttpServer>(this);
     auto *tcp = new QTcpServer(this);
-    if (tcp->listen(QHostAddress::LocalHost) && m_httpServer.bind(tcp)) {
+    if (tcp->listen(QHostAddress::LocalHost) && m_httpServer->bind(tcp)) {
         m_serverUrl = u"http://127.0.0.1:"_s + QString::number(tcp->serverPort()) + u'/';
         emit serverUrlChanged();
         qInfo() << "EPUB preview server:" << m_serverUrl;
@@ -1171,6 +1352,7 @@ EpubReader::EpubReader(QObject *parent)
         delete tcp;
     }
     initServer();
+#endif
 }
 
 EpubReader::~EpubReader()
@@ -1239,7 +1421,7 @@ QByteArray EpubReader::readEntry(const QString &relPath)
     const auto it = m_entries.constFind(rel);
     if (it == m_entries.constEnd())
         return {};
-    QByteArray data = zipReadEntry(m_bookSourcePath, it.value());
+    QByteArray data = zipReadEntry(m_bookSourcePath, m_bookSourceData, it.value());
     if (data.size() > cacheBudget)
         return data; // too large to cache; serve it uncached
     while (!m_entryCacheOrder.isEmpty() && m_entryCacheBytes + data.size() > cacheBudget) {
@@ -1255,11 +1437,13 @@ QByteArray EpubReader::readEntry(const QString &relPath)
 
 void EpubReader::initServer()
 {
-    m_httpServer.route(u"/"_s, this, [this](const QHttpServerRequest &req) {
+    if (!m_httpServer)
+        return;
+    m_httpServer->route(u"/"_s, this, [this](const QHttpServerRequest &req) {
         return servePath(req.url());
     });
     // Catch-all for any path depth (replaces 5 hard-coded <arg> routes).
-    m_httpServer.setMissingHandler(this, [this](const QHttpServerRequest &req,
+    m_httpServer->setMissingHandler(this, [this](const QHttpServerRequest &req,
                                                 QHttpServerResponder &responder) {
         responder.sendResponse(servePath(req.url()));
     });
@@ -1395,23 +1579,47 @@ void EpubReader::startParse(const QString &source, const QString &opfRel, int ch
     const quint64 generation = ++m_bookGeneration;
     setBusy(true);
 
+#if defined(Q_OS_WASM)
+    // The picked file is a weblocalfile: Blob. Reopening it by path from a
+    // QtConcurrent worker thread aborts the whole app ("Assertion failed:
+    // invalid handle: NNN" in qstdweb::File / emval), and GUI-thread file
+    // engines need JSPI to block. So on WebAssembly: read the book into
+    // memory exactly once, here on the GUI thread, then parse it from
+    // memory synchronously (no worker threads touch the Blob, QFont or
+    // QTextDocument; this also drops the COOP/COEP requirement of the
+    // multithreaded kit). The busy indicator cannot animate while the
+    // synchronous work runs, which is the accepted trade-off.
+    const QByteArray sourceData = readAllFile(source);
+    if (sourceData.isEmpty()) {
+        setBusy(false);
+        emit errorOccurred(u"无法读取所选 EPUB 文件。WebAssembly 需要支持 JSPI 的浏览器（如最新版 Chrome/Edge）"_s);
+        return;
+    }
+    finishParse(parseBookFiles(source, sourceData, opfRel), generation, chapter);
+#else
     auto *watcher = new QFutureWatcher<ParsedBook>(this);
     connect(watcher, &QFutureWatcher<ParsedBook>::finished, this,
             [this, watcher, generation, chapter]() {
                 const ParsedBook book = watcher->result();
                 watcher->deleteLater();
-                if (generation != m_bookGeneration)
-                    return; // superseded by a newer openBook() call
-                setBusy(false);
-                if (!book.ok) {
-                    emit errorOccurred(book.error.isEmpty() ? u"打开 EPUB 失败"_s : book.error);
-                    return;
-                }
-                applyBook(book, chapter);
+                finishParse(book, generation, chapter);
             });
     watcher->setFuture(QtConcurrent::run([source, opfRel]() {
-        return parseBookFiles(source, opfRel);
+        return parseBookFiles(source, {}, opfRel);
     }));
+#endif
+}
+
+void EpubReader::finishParse(const ParsedBook &book, quint64 generation, int chapter)
+{
+    if (generation != m_bookGeneration)
+        return; // superseded by a newer openBook() call
+    setBusy(false);
+    if (!book.ok) {
+        emit errorOccurred(book.error.isEmpty() ? u"打开 EPUB 失败"_s : book.error);
+        return;
+    }
+    applyBook(book, chapter);
 }
 
 void EpubReader::applyBook(const ParsedBook &book, int startChapter)
@@ -1419,6 +1627,7 @@ void EpubReader::applyBook(const ParsedBook &book, int startChapter)
     {
         QMutexLocker locker(&m_storeMutex);
         m_bookSourcePath = book.sourcePath;
+        m_bookSourceData = book.sourceData;
         m_entries = book.entries;
         m_entryCache.clear();
         m_entryCacheOrder.clear();
@@ -1466,6 +1675,17 @@ void EpubReader::loadFolder(const QString &dir, int depth)
         return;
     const quint64 generation = ++m_folderGeneration;
     setBusy(true);
+#if defined(Q_OS_WASM)
+    // No worker threads on WebAssembly (see startParse()); the MEMFS scan
+    // is cheap and a weblocalfile folder path simply yields no entries.
+    const LibraryEntry root = scanFolderRecursive(path, 0, qMax(0, depth));
+    if (generation != m_folderGeneration)
+        return;
+    if (m_bookGeneration == 0 || !m_busy)
+        setBusy(false);
+    applyLibrary(root.children);
+    emit folderLoaded();
+#else
     auto *watcher = new QFutureWatcher<LibraryEntry>(this);
     connect(watcher, &QFutureWatcher<LibraryEntry>::finished, this,
             [this, watcher, generation]() {
@@ -1481,6 +1701,7 @@ void EpubReader::loadFolder(const QString &dir, int depth)
     watcher->setFuture(QtConcurrent::run([path, depth]() {
         return scanFolderRecursive(path, 0, qMax(0, depth));
     }));
+#endif
 }
 
 void EpubReader::applyLibrary(const QList<LibraryEntry> &entries)
@@ -1512,6 +1733,7 @@ void EpubReader::clearAll()
     {
         QMutexLocker locker(&m_storeMutex);
         m_bookSourcePath.clear();
+        m_bookSourceData.clear();
         m_entries.clear();
         m_entryCache.clear();
         m_entryCacheOrder.clear();
@@ -1562,7 +1784,7 @@ QString EpubReader::buildTocSidebarHtml()
         int to = lower.indexOf("</body");
         const QByteArray segment = (from >= 0 && to > from) ? data.mid(from, to - from) : data;
         static const QRegularExpression tagRe(QStringLiteral("<[^>]+>"));
-        const QString text = QString::fromUtf8(segment).remove(tagRe).simplified();
+        const QString text = decodeChapterText(segment).remove(tagRe).simplified();
         return text.size() <= 80;
     };
     auto resolveTocPath = [&](const QString &path) {
@@ -1839,7 +2061,7 @@ void EpubReader::loadPage(const QString &relPath)
 
     m_currentChapterRel = rel;
     m_currentChapterHtml = readEntry(rel);
-    const QString html = QString::fromUtf8(m_currentChapterHtml);
+    const QString html = decodeChapterText(m_currentChapterHtml);
     emit pageLoaded(html, m_baseUrl, rel);
     if (m_pageW > 0 && m_pageH > 0 && m_fontPx > 0) {
         startSlicing();
@@ -1875,6 +2097,7 @@ void EpubReader::startSlicing()
     const QByteArray html = m_currentChapterHtml;
     SliceContext ctx;
     ctx.sourcePath = m_bookSourcePath;
+    ctx.sourceData = m_bookSourceData;
     ctx.entries = m_entries;
     ctx.baseUrl = QUrl(m_baseUrl);
     ctx.chapterDirRel = cleanRelPath(QFileInfo(m_currentChapterRel).path());
@@ -1885,18 +2108,21 @@ void EpubReader::startSlicing()
     const int fontPx = m_fontPx;
     const QFont baseFont = QGuiApplication::font();
 
+#if defined(Q_OS_WASM)
+    // No worker threads on WebAssembly (see startParse()): QTextDocument /
+    // QFont measurement stays on the GUI thread, reading images from the
+    // in-memory book bytes.
+    SliceContext sliceCtx = ctx;
+    sliceCtx.font = baseFont;
+    sliceCtx.font.setPixelSize(fontPx);
+    finishSlicing(sliceChapterPages(html, sliceCtx), generation, rel);
+#else
     auto *watcher = new QFutureWatcher<SliceResult>(this);
     connect(watcher, &QFutureWatcher<SliceResult>::finished, this,
             [this, watcher, generation, rel]() {
                 const SliceResult result = watcher->result();
                 watcher->deleteLater();
-                if (generation != m_sliceGeneration)
-                    return; // superseded by a newer chapter/metrics change
-                setBusy(false);
-                QVariantMap anchors;
-                for (auto it = result.anchors.constBegin(); it != result.anchors.constEnd(); ++it)
-                    anchors.insert(it.key(), it.value());
-                emit pagesReady(result.pages, anchors, rel);
+                finishSlicing(result, generation, rel);
             });
     watcher->setFuture(QtConcurrent::run([html, ctx, fontPx, baseFont]() {
         SliceContext sliceCtx = ctx;
@@ -1904,6 +2130,18 @@ void EpubReader::startSlicing()
         sliceCtx.font.setPixelSize(fontPx);
         return sliceChapterPages(html, sliceCtx);
     }));
+#endif
+}
+
+void EpubReader::finishSlicing(const SliceResult &result, quint64 generation, const QString &rel)
+{
+    if (generation != m_sliceGeneration)
+        return; // superseded by a newer chapter/metrics change
+    setBusy(false);
+    QVariantMap anchors;
+    for (auto it = result.anchors.constBegin(); it != result.anchors.constEnd(); ++it)
+        anchors.insert(it.key(), it.value());
+    emit pagesReady(result.pages, anchors, rel);
 }
 
 void EpubReader::loadPageByIndex(int index)

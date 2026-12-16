@@ -366,7 +366,15 @@ CMake 依赖：`Core`、`CorePrivate`、`Quick`、`Xml`、`Network`、`HttpServe
 - QML 通过 `res.qrc` 以 `qrc:/qml/...` 加载，不额外生成 QML 模块；
 - Windows/macOS 设置了 GUI/Bundle 属性；
 - Android 只在 `ANDROID` 时生成 deployment settings。本开发机虽有 Android SDK 组件，但没有可用的 Qt Android + NDK 构建环境，APK 尚未验证；
-- iOS 尚未验证，使用前必须确认目标 Qt kit 提供 CorePrivate 头与库。
+- iOS 尚未验证，使用前必须确认目标 Qt kit 提供 CorePrivate 头与库；
+- WebAssembly（`CMAKE_SYSTEM_NAME=Emscripten`）的适配与限制：
+  - **字体**：Wasm 字体数据库只有 Qt 内置的 DejaVu Sans/Mono（本地字体 API 仅 Chromium 且需权限），中文一律渲染为方框乱码。构建时仅该目标把 `fonts/fonts.qrc`（Droid Sans Fallback，Apache-2.0，见 `fonts/DroidSansFallbackFull-NOTICE.txt`）编入资源，`main.cpp` 在该平台用 `QFontDatabase::addApplicationFont` 注册并追加到应用字体族列表；
+  - **文件来源**：文件对话框/拖放给出的 `weblocalfile:` Blob 不能在工作线程按路径重开（`QWasmFileEngine` 构造时在 `qstdweb::File::size()` 触发 emval 断言 `invalid handle: N` 致整个应用退出）。Wasm 下 `startParse()` 在 GUI 线程一次性读入整书字节，之后解析、懒解压与图片供给全部走内存 ZIP（`ParsedBook::sourceData`）；`QFileInfo` 也不再碰该路径；
+  - **线程**：Wasm 下解析、切片、书库扫描均同步在 GUI 线程执行（不使用 QtConcurrent），以避开工作线程碰 Blob/GUI 字体的影响，代价是大章节切片时界面短暂阻塞；桌面/Android 仍走工作线程；
+  - **Asyncify**：读取 Blob 需要主线程阻塞在 JS Promise 上（JSPI 或 Asyncify 1）。常用 `wasm_multithread` kit 的 `wasm-jspi` 特性为禁用，故 `CMakeLists.txt` 对 Emscripten 目标显式加 `-s ASYNCIFY -Os` 链接选项；
+  - **预览服务**：浏览器不能监听 TCP/WebSocket 端口，`QHttpServer` 在 Wasm 下根本不创建（`m_httpServer` 为空指针），不尝试 `QTcpServer::listen()`；
+  - **编码**：章节与 OPF/nav/NCX 先按 XML 声明/meta charset 解码（`decodeChapterText()`）再交 DOM 解析，因为 `QDomDocument` 的字节流读取只认 UTF-8/16 且无 ICU 的 Qt 构建也没有 GB18030/Big5 转换器；GBK/Big5 用 `legacycodec_tables.h` 的生成映射表，Shift-JIS/EUC-JP/EUC-KR 尚未实现；
+  - **部署**：multithread kit 运行时在应用代码之前就需要 `SharedArrayBuffer`，静态服务必须发 COOP/COEP 头，否则停在 Loading（与本应用代码无关）；singlethread kit 无此要求。
 
 推荐桌面构建：
 
@@ -410,9 +418,10 @@ cmake --build build -j
 2. **本地路径来源**：虚拟层当前以源文件路径反复打开 ZIP。接 `content://` 时应把 `SliceContext`/书源抽象为“路径或只读字节”，避免把大书整本塞入内存。
 3. **全局内存预算**：可把成员和切片缓存改成共享预算池，避免多级缓存重复占用。
 4. **CorePrivate**：可评估 vendored ZIP reader 或自研中央目录解析，以降低 Qt 私有 API 耦合；必须处理目录条目、符号链接、UTF-8 文件名与损坏 ZIP。
-5. **移动构建**：Android 需补 NDK/SDK 与签名验证，iOS 需验证 CorePrivate 与沙盒文件选择流程。
-6. **预取**：可只预取相邻章节的页列表或图片，不应预解压整书。
-7. **HTTP 鉴权**：本地预览如需暴露到可信局域网，必须加令牌并重新评估监听地址；默认保持本机回环。
+5. **移动构建**：Android 需补 NDK/SDK 与签名验证，iOS 需验证 CorePrivate 与沙盒文件选择流程；
+6. **Wasm 遗留**：文件夹选择对话框在 Wasm 上无目录选择实现（书库仅能靠单文件打开）；章节切片主线程同步执行，大书可能有可见卡顿；Shift-JIS/EUC-JP/EUC-KR 编码章节尚未解码（日文/韩文 EPUB 多为 UTF-8 时不受影响）；全屏按钮图标字形（⛶）在内置字体中缺失，仅桌面系统字体下正常。
+7. **预取**：可只预取相邻章节的页列表或图片，不应预解压整书。
+8. **HTTP 鉴权**：本地预览如需暴露到可信局域网，必须加令牌并重新评估监听地址；默认保持本机回环。
 
 ## 16. 验证记录
 
@@ -445,6 +454,13 @@ cmake --build build -j
 
 - 清空缓存目录后运行，`~/.cache/nestwhile` 下只生成 QML bytecode cache，没有书籍解压目录；
 - 多本书 GUI 离屏启动均存活，日志无 QML 图片错误与游标越界警告。
+
+WebAssembly（Qt 6.12.1 `wasm_multithread` kit，headless Chrome 实测，静态服务器带 COOP/COEP 头）：
+
+- 修复前复现：界面与正文中文全部为方框（仅 DejaVu 字体）；经文件选择打开书籍必现 `Qt for WebAssembly: appnestread Application exit (Assertion failed: invalid handle: 226)`，栈为工作线程 → `QWasmFileEngine` 构造 → `qstdweb::File::size()`；
+- 修复后：界面与正文中文正常；UTF-8、GBK、Big5 三本合成书均正确显示；3.9 MiB 真实 EPUB 的封面图片、翻页至末页（4/4）、目录抽屉跳转均正常，无崩溃；
+- 无 COOP/COEP 头时应用在自身代码运行前即因 `SharedArrayBuffer` 不可用停在 Loading（kit 级要求，已在 README 注明）；
+- 桌面 Debug 构建与离屏运行无回归，桌面本地预览服务仍正常（Wasm 下不构造 `QHttpServer`）。
 
 ## 附录：对 QML 的接口
 

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(og VERSION 0.2.0 LANGUAGES C CXX)
+project(NestRead VERSION 0.2.0 LANGUAGES C CXX)
 set(CMAKE_AUTOUIC ON)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
@@ -13,21 +13,39 @@ qt_standard_project_setup(REQUIRES 6.5)
 
 # QML files are loaded from res.qrc (qrc:/qml/...). No qt_add_qml_module():
 # registering the same files twice only bloated the binary.
-qt_add_executable(appog
+# WebAssembly has no system fonts (Qt ships only DejaVu), so bundle a CJK
+# fallback font for that target only; desktop/mobile use their system fonts.
+set(NESTREAD_EXTRA_RESOURCES "")
+if(CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
+    list(APPEND NESTREAD_EXTRA_RESOURCES fonts/fonts.qrc)
+endif()
+
+qt_add_executable(appnestread
     main.cpp epubreader.hpp epubreader.cpp
     res.qrc
+    ${NESTREAD_EXTRA_RESOURCES}
 )
 
-set_target_properties(appog PROPERTIES
+set_target_properties(appnestread PROPERTIES
     WIN32_EXECUTABLE TRUE
     MACOSX_BUNDLE TRUE
 )
 
-target_link_libraries(appog
+target_link_libraries(appnestread
     PRIVATE Qt6::CorePrivate Qt6::Quick Qt6::Xml Qt6::Network Qt6::HttpServer Qt6::Concurrent
 )
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
+    # Reading a picked file (weblocalfile: Blob) blocks the calling thread
+    # on a JS promise. That needs JSPI or Asyncify 1; the wasm_multithread
+    # kit ships with wasm-jspi disabled, so enable Asyncify 1 here (works
+    # in every browser, unlike JSPI). -Os follows Qt's own helper: Asyncify
+    # instrumentation of unoptimized Debug code can otherwise exceed
+    # wasm's per-function local limits.
+    target_link_options(appnestread PRIVATE "SHELL:-s ASYNCIFY" "-Os")
+endif()
+
 if(ANDROID)
-    qt_android_generate_deployment_settings(appog)
-    install(TARGETS appog DESTINATION .)
+    qt_android_generate_deployment_settings(appnestread)
+    install(TARGETS appnestread DESTINATION .)
 endif()
