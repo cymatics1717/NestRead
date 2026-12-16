@@ -67,14 +67,14 @@ Notes:
 
 - **Deployment headers**: the `wasm_multithread` kit needs cross-origin isolation — the static server must send `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`, or the page hangs at Loading; the singlethread kit has no such requirement;
 - **Opening books**: via the file picker or by dropping an `.epub` onto the canvas (files arrive as `weblocalfile:` blobs); the whole book is read into memory once and parsing/pagination run synchronously on the main thread (the UI may briefly stall on huge chapters);
-- **No browser preview**: browsers cannot listen on TCP ports, so the local HTTP preview server is disabled on Wasm and the status bar shows no server URL;
+- **No browser preview**: browsers cannot listen on TCP ports, so the local HTTP preview server is disabled on Wasm and the “Browser Preview” menu entry is unavailable;
 - **Encodings**: UTF-8/UTF-16 and GBK/Big5 (Simplified/Traditional) chapters are decoded per their declarations; Shift-JIS/EUC-JP/EUC-KR are not decoded yet.
 
 ## Usage
 
 - **Open a book**: drop an `.epub` onto the window, use “Library → Open file”, pick from the library drawer, or pass a path on the command line;
 - **Library**: choose a folder in-app to scan it (recursively) for `.epub` files and switch between them any time;
-- **Browser preview**: click the server address in the status bar to open it in a browser, use “☰ Contents” for the TOC, and the bottom buttons to turn chapters, open the library and resize fonts.
+- **Browser preview**: use “Menu → Browser Preview” in the header to open it in a browser, use “☰ Contents” for the TOC, and the bottom buttons to turn chapters, open the library and resize fonts.
 
 Shortcuts:
 
@@ -94,7 +94,7 @@ Shortcuts:
 |---|---|
 | `main.cpp` | Entry point: app info, QML engine, browser-image network interception |
 | `epubreader.hpp/.cpp` | Reader backend: EPUB parsing, lazy-decompression virtual layer, pagination slicing, library scan, local HTTP service |
-| `qml/Main.qml` | Window and status bar |
+| `qml/Main.qml` | Window and page stack |
 | `qml/EPage.qml` | Reading UI: body text, 3D paging, TOC/library drawers, dialogs and settings |
 | `qml/ETreeView.qml` | TOC/library tree list |
 | `docs/browser-preview.png` | Browser preview screenshot |

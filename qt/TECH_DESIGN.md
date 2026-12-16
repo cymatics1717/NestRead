@@ -64,7 +64,7 @@
 ```text
 ┌──────────────────────────────────────────────────────────────┐
 │ QML UI                                                       │
-│ Main.qml / EPage.qml / ETreeView.qml                         │
+│ Main.qml / EPage.qml / ETreeView.qml / ChromeButton.qml …     │
 │ Drawer、Dialog、Keys、Tap/Wheel、Settings                    │
 └──────────────────────────────┬───────────────────────────────┘
                                │ properties / slots / signals
@@ -98,9 +98,11 @@
 | `main.cpp` | 应用初始化、QML 引擎、上下文对象、命令行初始书籍、QML 网络访问器工厂 |
 | `epubreader.hpp` | 对 QML 暴露的属性/槽/信号，内部状态与数据结构 |
 | `epubreader.cpp` | ZIP 索引、EPUB 元数据与目录解析、章节加载、分页切片、书库扫描、HTTP 服务、图片资源供给 |
-| `qml/Main.qml` | 窗口、页面栈、状态栏、时钟、忙碌指示 |
+| `qml/Main.qml` | 窗口、页面栈（状态条已并入阅读页脚） |
 | `qml/EPage.qml` | 阅读页、翻页手势、目录/书库抽屉、对话框、设置与阅读位置 |
 | `qml/ETreeView.qml` | `QStandardItemModel` 的树形列表委托和选择信号 |
+| `qml/ChromeButton.qml` | 头尾栏共用的扁平按钮样式 |
+| `qml/ProgressSlider.qml` | 页脚可拖动的整书进度滑块 |
 | `res.qrc` | QML 与资源文件打包；不使用 `qt_add_qml_module` 重复注册同一批 QML |
 
 ## 3. 核心数据模型
@@ -318,15 +320,18 @@ QML 收到新页列表时按优先级恢复位置：
 
 ### 10.1 页面结构
 
-- `Main.qml` 以 `StackView` 承载单个阅读页，页脚显示书名、服务器忙碌状态、时钟与服务器入口；
-- `EPage.qml` 包含正文区、目录抽屉、书库抽屉、文件/文件夹选择、关于、错误对话框和遮罩忙碌层；
+- `Main.qml` 以 `StackView` 承载单个阅读页；原窗口底部状态条已删除，书名、忙碌指示、时钟与服务器入口并入 `EPage.qml` 页脚；
+- `EPage.qml` 包含正文区、目录抽屉、书库抽屉、文件/文件夹选择、关于、错误对话框和遮罩忙碌层；页眉/页脚可隐藏（中央带点按切换，桌面 5 秒空闲自动隐藏，鼠标活动恢复），两条栏放在固定高度的 `Item` 中，隐藏不会改变正文视口；
+- `ChromeButton.qml` 为头尾栏共用的扁平按钮（圆角悬停/按下填充，无胶囊底色）；
 - `ETreeView.qml` 负责展开指示、整行选择和桌面悬停信号，行点击只在指示区切换展开，在其余区域选择并发出 `itemSelected(display, path)`。
 
 ### 10.2 响应式策略
 
 - 以窗口宽度 `<= 640` 作为紧凑模式阈值；
-- 紧凑模式使用更小页边距、更高触控行（44px）和 48px 按钮；
-- 桌面显示完整头尾栏；紧凑模式中央点击可切换工具栏；
+- 紧凑模式使用更小页边距、更高触控行（44px）和 40px 扁平按钮；
+- 头尾栏在所有平台都可隐藏：中央带（纵向 30%–70%）点按切换；桌面端每秒检查一次空闲时间，5 秒无操作自动隐藏，指针在正文或保留带移动、滚轮/点按即恢复。头尾栏保留布局高度，隐藏只改背景与内容，不改变正文视口（不触发重分页）；
+- 正文最大行宽 920px 居中（页边距紧凑 14 / 桌面 40）；
+- 布局仿 Foliate：页眉左侧「目录」、居中书名、右侧忙碌槽/夜间/菜单；页脚为 `‹` + 可拖动进度滑块 + `›`（滑块上方显示章节/页码，释放时按 `floor(进度×章数)` 调用 `loadPageByIndex`）。菜单含书库、浏览器预览、全屏、版本、字号与关于；原页脚按钮、时钟与 `Main.qml` 状态条已移除；
 - 左右 28% 点击区翻页，滚轮以 180 ms 节流避免一次滚动跨多页；
 - 章节内翻页带 3D 翻叶动画：旧页在 `flipLayer` 里绕内容侧边以 `Rotation(axis=(0,1,0))` 翻转（下一页从右缘向左翻、上一页从左缘向右翻），目标页在下层先行切换；旋转后半程的镜像背页位于容器外被裁剪不可见，另有随角度变化的遮罩阴影。动画中忽略重复翻页触发，500 ms `InOutQuad`；跨章节切换不做翻叶动画。重分页（`pagesReady`）会立即结束进行中的翻页；
 - 删除早期无限颜色/透明度动画，避免移动端持续重绘。
@@ -383,15 +388,15 @@ CMake 依赖：`Core`、`CorePrivate`、`Quick`、`Xml`、`Network`、`HttpServe
 - Android 的适配与限制：
   - **构建（命令行）**：必须 JDK 17（本机系统 Java 为 8，Gradle 会失败）；Qt 工具链用 `ANDROID_NDK_ROOT` 定位 NDK 工具链（误传 `ANDROID_NDK` 会回退宿主机编译器，目标类型不对而在部署设置生成阶段报 “not a valid android executable target”）；还需 `QT_HOST_PATH`（桌面 kit）、`QT_ANDROID_ABIS` 与 `QT_USE_TARGET_ANDROID_BUILD_DIR=ON`。完整命令见 README；
   - **窗口与嵌边**：`Main.qml` 对移动平台使用全屏尺寸（早期 80%×85% 在 Android 16 自由窗口下被保留，逻辑宽度只剩 ~283dp 使紧凑页脚溢出）；用 `SafeArea.margins` 给页眉/页脚让出状态栏与手势条；`main.cpp` 在 Android 固定浅色 `ColorScheme`，使 Qt 同步状态栏深色图标（应用内深色模式只改阅读页配色）与 Material 控件配色一致。系统栏主题另在 `android/res/values/styles.xml` 声明 `windowLightStatusBar`；
-  - **紧凑布局**：页脚按钮全部 `flat` 并限宽（Material 非 flat 按钮在 ToolBar 内是浅色胶囊配白色前景文字，对比度几乎不可读）；页眉深色/全屏按钮改用文字「夜间/日间」「全屏」（`☾/⛶` 在 Android 默认字体中缺字形显示方框），全屏按钮在移动端隐藏；移动端默认字号 17px；
-  - **栏高**：移动端页眉 46dp、页脚 44dp、`Main.qml` 状态条 32dp（另加安全区让距），低于 Material 默认工具栏高度；
+  - **紧凑布局**：页脚改为导航条（‹/进度滑块/›），按钮统一为扁平 `ChromeButton` 并限宽（Material 非 flat 按钮在 ToolBar 内是浅色胶囊配白色前景文字，对比度几乎不可读）；页眉深色/全屏按钮改用文字「夜间/日间」「全屏」（`☾/⛶` 在 Android 默认字体中缺字形显示方框），全屏按钮在移动端隐藏；移动端默认字号 17px；
+  - **栏高**：移动端页眉 46dp、页脚 48dp（另加安全区让距），桌面页眉 46dp、页脚 44dp；原 `Main.qml` 32dp 状态条已删除。低于 Material 默认工具栏高度；
   - **滑动翻页**：正文区 `DragHandler`（`CanTakeOverFromAnything`，越过样式拖拽阈值后接管点按）累计 `translation` 增量，在释放时按方向判定：水平位移 ≥ max(48dp, 12% 页宽）且横向占优时左滑下一页、右滑上一页，竖向滑动不翻页。注意释放时刻 `translation` 已被清零，必须用累计增量判定（已实测）；
   - **返回键**：Android Back 以 Escape/Backspace 到达 `Page.Keys`，依层级关闭对话框→抽屉→翻页动画→隐藏工具栏，顶层才放行退出（此前直接关窗退出，抽屉开着也一样）；
   - **文件来源（SAF）**：作用域存储下按路径扫 `/sdcard/Download` 无权限，书库改走系统选择器授权：文件夹选择取 `selectedFolder` 的 tree URI（早期误用 `currentFolder`，在 Android 上恒为初始的应用私有目录，选中 Download 也扫不到书），`QDir` 经 Qt 内容引擎枚举 tree URI 得到文档 URI；单文件与文件夹条目都经 `content://` 用；
   - **content 拷贝缓存**：`content://` 书籍在解析工作线程一次性拷贝到 `files/books/` 私有缓存（按 URI+大小+修改时间指纹、保留最近 3 本）后按本地路径懒解压，避免每条目重开 Provider 流、并发打开卡顿与授权过期。Qt 文件引擎只认 DocumentsProvider 形式 URI，OEM 文件管理器自有 Provider（如 ColorOS `content://com.coloros.filemanager/root/...`）需回退到 JNI `ContentResolver.openInputStream` 拷贝（`copyContentUriViaResolver`）；
   - **打开方式（VIEW）**：清单注册 `application/epub+zip` 与 `.epub` 后缀 octet-stream 两种过滤器；冷启动时 `main.cpp` 经 JNI 读取 Activity 的 VIEW intent 数据的 URI 作为初始书。QtActivity 不转发 `onNewIntent`，应用运行中再次用打开方式调起不会切换书籍（限制，未处理）；
   - **权限**：只声明 INTERNET（Qt 模块默认仍加 `WRITE_EXTERNAL_STORAGE`，Android 10+ 为空操作），不申请存储权限，完全依赖 SAF 逐文件/整树授权；
-  - **本地预览**：与桌面相同在本机回环监听，手机浏览器可打开；状态栏点击在手机上同样有效。
+  - **本地预览**：与桌面相同在本机回环监听，手机浏览器可打开；菜单中的「浏览器预览」在手机上同样有效。
 
 推荐桌面构建：
 

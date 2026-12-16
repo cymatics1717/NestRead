@@ -82,6 +82,32 @@ The Rust About dialog previously stripped Markdown to plain text. It now parses 
 - Desktop: drag-and-drop open not wired (Rust); page flip is a hinge approximation, not a true 3D leaf.
 - The About dialog's final visual check is best done by opening “关于” on a real desktop/device (automated clicks on the shared desktop kept missing as windows moved); conversion correctness is covered by unit tests and the absence of markdown fallback in logs.
 
+## 9. Foliate-inspired UI pass (both implementations)
+
+**Goal**: use Foliate as the reference for the reading experience (local code checkout at `../foliate`) and raise the polish of both the Qt and the Rust UIs without changing reading logic.
+
+**Changes**:
+
+- One design-token set: warm paper background, ink text, bar/surface/accent colours for light and dark, mirrored in `nestread-core`'s `PageColors` so the rasterised page and the window no longer show two different paper tones;
+- Body text capped at a 920 px measure and centred (40 px desktop padding, 14 px compact), giving book-like line lengths on wide screens;
+- Hideable header/footer: centre-band tap toggles; on desktop they auto-hide after 5 idle seconds and return on pointer movement, wheel/tap activity or entering the reserved band;
+- Layout moved toward Foliate: TOC on the header's left, the book title centred, day/night and a menu on the right (library, browser preview, fullscreen, rendition, font size, about), and a footer reduced to `‹`, a draggable progress slider and `›` (chapter jump on release); the clock and the `Main.qml` status strip are gone;
+- Flat rounded TOC/library rows (accent hover tint, no zebra stripes or row borders);
+- Dialogs share a surface colour, divider and 10 px radius; `ChromeButton.qml` unifies header/footer buttons.
+
+**Implementation notes**:
+
+- In Slint both bars always keep their layout height: when hidden only the background changes to the page colour and children are not instantiated; desktop auto-hide is driven by the existing 30 ms poll checking `last_chrome_activity`. The first attempt used `visible` to remove the bars, which changed the viewport and re-paginated, so it became “fixed height + hidden content”.
+- In Qt a fixed-`implicitHeight` `Item` wraps each `ToolBar` so the `Page` content area never changes on toggle; a 1 s poll of `Date.now()` idle time decides auto-hide.
+- A transparent `MouseArea`/`TouchArea` over the reserved band restores the bars on pointer entry or click (once hidden there is nothing else to trigger it).
+- One text-replacement accident: a patch keyed on `    footer: Item {` matched the About dialog's footer first and swallowed the dialog tail, the rendition dialog and the Page header/footer. A brace-balance check and `qmllint` caught it immediately; the file was rebuilt structurally and re-checked with `qmllint` and at runtime. Lesson: use unique context for textual QML patches and check brace balance after every replacement.
+
+**Verification**:
+
+- X11 captures sampled by window id: the bands are bar-coloured at 2 s and page-coloured at 9 s (auto-hide works), and the body region contains text pixels; both run error-free under Wayland too;
+- `cargo test` green (11 core + 5 integration + 1 app);
+- Qt desktop build, Qt Android build (Gradle needs `JAVA_HOME` pointing at JDK 17) and the Rust Android APK (`rust/android/package-apk.sh`) all pass. No Android device is connected right now, so there was no on-device regression pass.
+
 ## Appendix: pre-commit checks
 
 - `cargo test --manifest-path rust/Cargo.toml`

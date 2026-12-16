@@ -144,11 +144,23 @@ CSS 子集：解析内嵌 `<style>` 与链接样式表（相对章节目录经 s
 
 ## 9. Slint 界面与交互
 
-Linux 桌面启用客户端装饰（`no-frame` + `WindowMoveArea` 拖动 + 自绘最小化/最大化/关闭按钮）：GNOME/Mutter 的服务端标题栏字体对中文字形回退缺失，书名进系统标题栏会显示为方框，而应用内页眉的字体栈渲染正常——CSD 后不存在系统标题栏，中文标题只出现在页眉；OS 窗口标题（任务栏/概览用）在 Linux 上仍做消毒（非 ASCII 安全范围回退为 “NestRead”），其他平台保留完整书名。布局常量沿用旧 QML 规格（`../qt/TECH_DESIGN.md` 第 10 节）：紧凑阈值宽 ≤640px（`compact` 为 out 属性供 Rust 读取）、页边距紧凑 14/桌面 28、页眉移动 46dp+安全区、页脚按钮紧凑定宽（目录/书库 52、‹/› 44、A−/A+ 42、高 44）、抽屉宽紧凑 `min(85%宽,420)`/桌面 38%、树行高紧凑 44/桌面 36（或字号 1.5 倍取大）、正文三色（浅 `#fff8f0/#222222`、深 `#202124/#e8e8e8`）。窗口初始 1280×800、最小尺寸由 Rust 侧窗口属性约束（Slint 声明宽高与 min-* 不能同设，故只在 Slint 设初始尺寸）。
+Linux 桌面启用客户端装饰（`no-frame` + `WindowMoveArea` 拖动 + 自绘最小化/最大化/关闭按钮）：GNOME/Mutter 的服务端标题栏字体对中文字形回退缺失，书名进系统标题栏会显示为方框，而应用内页眉的字体栈渲染正常——CSD 后不存在系统标题栏，中文标题只出现在页眉；OS 窗口标题（任务栏/概览用）在 Linux 上仍做消毒（非 ASCII 安全范围回退为 “NestRead”），其他平台保留完整书名。
+
+界面语言仿 Foliate（`../docs/PROCESS.md` 记录了本轮改版）：
+
+- **配色**：浅色纸面 `#f7f3ec` / 文字 `#2a2622` / 栏 `#efe9df` / 表面 `#fbf8f3` / 强调 `#2f6b9a`；深色 `#16181b` / `#e6e2da` / `#1e2126` / `#24262b` / `#8ab4f8`。`nestread-core` 的 `PageColors` 同步更新，页面光栅底色与 Slint 窗口一致（避免页面与页边两种底色）。
+- **正文尺寸**：最大行宽 920px 居中，页边距紧凑 14 / 桌面 40；实际测量宽 = min(窗口宽 − 2·页边距, 920)，超宽窗口得到书本式行长。页眉 44dp（移动端 44+安全区）、页脚 44dp（移动端 46+安全区）。
+- **可隐藏外壳**：中央带（纵向 30%–70%）点按在所有平台切换页眉/页脚；桌面端由 30ms 轮询定时器检查 `last_chrome_activity`，空闲 5 秒自动隐藏，鼠标在正文移动、滚轮/点按或指针进入保留带即恢复。两条栏始终保留布局高度（隐藏时背景改为页面色、内容不实例化），所以显隐不改变视口、不触发重分页（移动端旧行为是隐藏后重新分页）。
+- **页眉与菜单**：左侧「目录」，中间书名（加粗、省略），右侧忙碌指示槽、夜间/日间与「菜单」；菜单（`PopupWindow`）含书库、浏览器预览、全屏（桌面）、选择版本（多 rendition）、A−/A+ 与关于。Linux 桌面在菜单右侧另有最小化/最大化/关闭按钮。
+- **页脚**：Foliate 式导航条，仅 `‹`、可拖动的整书进度滑块与 `›`；滑块上方显示章节/页码（`readingProgress = (章索引 + 章内页比例) / 章数`），拖动时只本地预览，释放后经 `seek-to` 跳到对应章节（`floor(进度 × 章数)`，与当前章相同则不动）。原页脚里的目录/书库/字号/时钟与独立状态条均已移走。
+- **抽屉与弹窗**：目录/书库为扁平圆角行（悬停以强调色 10% 淡染、展开行 6%，无斑马纹与行边框），标题 18px 加粗 + 分隔线；弹窗统一表面色、1px 分隔线、10px 圆角。
+- **布局常量**：紧凑阈值宽 ≤640px（`compact` 为 out 属性供 Rust 读取）、抽屉宽紧凑 `min(85%宽,420)` / 桌面 `min(38%,520)`、树行高紧凑 44 / 桌面 36（或字号 1.5 倍取大）。
+
+窗口初始 1280×800、最小尺寸由 Rust 侧窗口属性约束（Slint 声明宽高与 min-* 不能同设，故只在 Slint 设初始尺寸）。
 
 输入：
 
-- 点击/滑动（同一 TouchArea 的 press/release）：水平位移 ≥ max(48, 12%页宽）且横向占优 → 滑动翻页（竖滑不翻）；小位移为点按——先命中链接（逻辑坐标查链接矩形），再按左右 28% 翻页区（纵向 8%–92%），紧凑模式中央带（30%–70%）切换工具栏显隐；
+- 点击/滑动（同一 TouchArea 的 press/release）：水平位移 ≥ max(48, 12%页宽）且横向占优 → 滑动翻页（竖滑不翻）；小位移为点按——先命中链接（逻辑坐标查链接矩形），再按左右 28% 翻页区（纵向 8%–92%），中央带（30%–70%，所有平台）切换工具栏显隐；
 - 滚轮（TouchArea 的 `scroll-event`，窗口级回调在 Slint 1.19 不存在）：180ms 节流，方向同旧版；
 - 键盘（FocusScope `capture-key-pressed`，forward-focus 到窗口）：←↑PgUp/→↓PgDn/Space 翻页、Home/End、F 全屏、C/B 抽屉、O 打开、+/- 字号、Q 退出、Esc/Backspace 分层关闭（错误>关于>版本>目录>书库>翻页动画>紧凑工具栏>未处理）。特殊键以 Slint 私用码传入（ESC `\u{1b}`、方向键 `\u{F700}` 起、Home/End/PgUp/PgDn `\u{F729}`/`\u{F72B}`/`\u{F72C}`/`\u{F72D}`）；
 - 悬停（桌面非紧凑）：移动时命中链接显示指针光标与 220px 提示框（3000ms 语义简化为移出即隐）；
@@ -214,6 +226,6 @@ JSON 文件（`dirs::config_dir()/nestread/settings.json`；无配置目录时�
 
 ## 附录：对 Slint 的接口
 
-属性（Rust → UI）：`dark`、`bookTitle`、`serverUrl`、`clockText`、`busy`、`centerLabel`（含章节/页码）、`isMobile`、`safeTop/safeBottom`、`tocFontSize`、`tocRows/libraryRows`（扁平化行：标题/路径/深度/是否有子/已展开）、`libraryCount`、`renditionTitles`、`currentRendition`、`chromeVisible`、`showToc/showLibrary/showRenditionDialog/showErrorDialog/showAboutDialog`、`errorText`、`aboutText`、`pageImage/flipFrontImage/flipping/flipForward/flipFrontWidth/flipShadeOpacity`、`linkHovered/linkTooltip/linkTipX/linkTipY`、`compact`（out，供 Rust 计算标签与手势）。
+属性（Rust → UI）：`dark`、`bookTitle`、`serverUrl`、`busy`、`centerLabel`（含章节/页码）、`readingProgress`（整书进度 0–1）、`isMobile`、`safeTop/safeBottom`、`tocFontSize`、`tocRows/libraryRows`（扁平化行：标题/路径/深度/是否有子/已展开）、`libraryCount`、`renditionTitles`、`currentRendition`、`chromeVisible`、`showToc/showLibrary/showRenditionDialog/showErrorDialog/showAboutDialog`、`errorText`、`aboutText`、`pageImage/flipFrontImage/flipping/flipForward/flipFrontWidth/flipShadeOpacity`、`linkHovered/linkTooltip/linkTipX/linkTipY`、`compact`（out，供 Rust 计算标签与手势）。
 
 回调（UI → Rust）：`metrics-changed(w,h)`、`page-press/release/move(x,y)`、`wheel-turn(next)`、`key-event(text)->bool`、`prev-page/next-page`、`font-inc/dec`、`toggle-dark/fullscreen`、`toggle-toc/library`、`open-about/renditions`、`rendition-chosen(i)`、`open-file/folder`、`server-clicked`、`toc-toggle(i)/toc-activate(link)`、`library-toggle(i)/library-activate(path)`。

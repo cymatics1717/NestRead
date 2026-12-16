@@ -13,9 +13,25 @@ Page {
     // a Popup's own Window.window is itself and must not size it).
     readonly property real winW: Window.window ? Window.window.width : width
     readonly property real winH: Window.window ? Window.window.height : height
-    readonly property int pad: compact ? 14 : 28
-    readonly property color bgColor: settings.dark ? "#202124" : "#fff8f0"
-    readonly property color fgColor: settings.dark ? "#e8e8e8" : "#222222"
+    readonly property int pad: compact ? 14 : 40
+    // Long lines are hard to read: cap the text measure and centre it,
+    // like Foliate's max-width setting.
+    readonly property int maxTextWidth: 920
+    readonly property real textWidth: Math.min(container.width - 2 * pad, maxTextWidth)
+    readonly property real textX: pad + Math.max(0, (container.width - 2 * pad - textWidth) / 2)
+    readonly property color bgColor: settings.dark ? "#16181b" : "#f7f3ec"
+    readonly property color fgColor: settings.dark ? "#e6e2da" : "#2a2622"
+    readonly property color barColor: settings.dark ? "#1e2126" : "#efe9df"
+    readonly property color surfaceColor: settings.dark ? "#24262b" : "#fbf8f3"
+    readonly property color accentColor: settings.dark ? "#8ab4f8" : "#2f6b9a"
+    readonly property color dividerColor: settings.dark ? "#34373d" : "#ddd4c6"
+    readonly property int headerH: page.mobileOs ? 46 + SafeArea.margins.top : 46
+    readonly property int footerH: page.mobileOs ? 48 + SafeArea.margins.bottom : 44
+    // Overall position in the book, drawn as a hairline in the footer.
+    readonly property real readingProgress: backEnd.chapterCount > 0
+        ? Math.min(1, Math.max(0, ((backEnd.currentChapter + (page.currentPage - 1) / Math.max(1, page.pageCount))
+                                  / backEnd.chapterCount)))
+        : 0
 
     property int currentPage: 1 // visual page inside the current chapter
     property int pageCount: 1
@@ -28,7 +44,8 @@ Page {
     property bool flipping: false
     property int flipDir: 1 // +1: next page (hinge right), -1: previous (hinge left)
     property string pendingAnchor: ""
-    property bool chromeVisible: true // auto-hidden centre-tap bars, compact only
+    property bool chromeVisible: true // hideable bars (centre tap / idle on desktop)
+    property double lastChromeActivity: Date.now()
     property string aboutText: ""
 
     title: backEnd.bookTitle
@@ -156,9 +173,34 @@ Page {
     }
     function reportMetrics() {
         backEnd.setViewportMetrics(
-            Math.max(0, Math.round(container.width - 2 * page.pad)),
+            Math.max(0, Math.round(page.textWidth)),
             Math.max(0, Math.round(container.height)),
             settings.fontSize);
+    }
+
+    // Foliate-style chrome: header/footer can be hidden while reading and
+    // come back on any pointer activity. Their layout space is kept (the
+    // Page header/footer Items have a fixed height), so this never triggers
+    // re-pagination.
+    function chromeActivity() {
+        page.chromeVisible = true;
+        page.lastChromeActivity = Date.now();
+    }
+
+    // Poll-based idle check (mirrors the Rust implementation): hiding never
+    // changes the layout height because the header/footer Items keep theirs.
+    Timer {
+        interval: 1000
+        running: true
+        repeat: true
+        onTriggered: {
+            if (!page.mobileOs && backEnd.chapterCount > 0 && page.chromeVisible
+                    && !tocDrawer.visible && !libDrawer.visible
+                    && !errorDialog.visible && !aboutDialog.visible && !renditionDialog.visible
+                    && !backEnd.busy
+                    && Date.now() - page.lastChromeActivity > 5000)
+                page.chromeVisible = false;
+        }
     }
     function toggleFullScreen() {
         const w = Window.window;
@@ -219,18 +261,26 @@ Page {
         anchors.fill: parent
         color: page.bgColor
         border.width: dropArea.containsDrag ? 3 : 0
-        border.color: "#c0392b"
+        border.color: page.accentColor
         clip: true
         onWidthChanged: metricsTimer.restart()
         onHeightChanged: metricsTimer.restart()
 
         // Only the current screen-height page is rendered: its texture is
         // always one screen tall, however long the chapter is.
+        // Reveals the chrome on pointer movement (hover only, no clicks).
+        MouseArea {
+            anchors.fill: parent
+            hoverEnabled: true
+            acceptedButtons: Qt.NoButton
+            onPositionChanged: page.chromeActivity()
+        }
+
         Text {
             id: bookText
             objectName: "bookText"
-            x: page.pad
-            width: parent.width - 2 * page.pad
+            x: page.textX
+            width: page.textWidth
             height: container.height
             clip: true
             color: page.fgColor
@@ -283,12 +333,17 @@ Page {
                         return;
                     const fx = eventPoint.position.x / Math.max(1, bookText.width);
                     const vy = eventPoint.position.y / Math.max(1, container.height);
-                    if (fx < 0.28 && vy > 0.08 && vy < 0.92)
+                    if (fx < 0.28 && vy > 0.08 && vy < 0.92) {
+                        page.chromeActivity();
                         page.previousPage();
-                    else if (fx > 0.72 && vy > 0.08 && vy < 0.92)
+                    } else if (fx > 0.72 && vy > 0.08 && vy < 0.92) {
+                        page.chromeActivity();
                         page.nextPage();
-                    else if (page.compact && vy > 0.3 && vy < 0.7)
+                    } else if (vy > 0.3 && vy < 0.7) {
                         page.chromeVisible = !page.chromeVisible;
+                        if (page.chromeVisible)
+                            page.chromeActivity();
+                    }
                 }
             }
 
@@ -316,6 +371,7 @@ Page {
                     dragDy = 0;
                     const minSwipe = Math.max(48, container.width * 0.12);
                     if (Math.abs(dx) >= minSwipe && Math.abs(dx) > Math.abs(dy) * 1.5) {
+                        page.chromeActivity();
                         if (dx < 0)
                             page.nextPage();
                         else
@@ -327,6 +383,7 @@ Page {
             WheelHandler {
                 property real lastFlipAt: 0
                 onWheel: (event) => {
+                    page.chromeActivity();
                     const now = Date.now();
                     if (now - lastFlipAt < 180)
                         return;
@@ -360,8 +417,8 @@ Page {
 
             Text {
                 id: frontText
-                x: page.pad
-                width: container.width - 2 * page.pad
+                x: page.textX
+                width: page.textWidth
                 height: container.height
                 clip: true
                 color: page.fgColor
@@ -405,28 +462,39 @@ Page {
 
     Drawer {
         id: tocDrawer
-        width: page.compact ? Math.min(page.width * 0.85, 420) : page.width * 0.38
+        width: page.compact ? Math.min(page.width * 0.85, 420) : Math.min(page.width * 0.38, 520)
         height: parent.height
         modal: true
         background: Rectangle { color: page.bgColor }
+        onOpened: page.chromeVisible = true
+        onClosed: page.chromeActivity()
 
         ColumnLayout {
             anchors.fill: parent
-            anchors.margins: 8
+            anchors.margins: 12
             spacing: 6
 
             RowLayout {
                 Layout.fillWidth: true
                 Label {
                     text: "目录"
-                    font.pixelSize: settings.fontSize
+                    font.pixelSize: 18
+                    font.bold: true
                     color: page.fgColor
                     Layout.fillWidth: true
                 }
-                Button {
+                ChromeButton {
                     text: "✕"
+                    fgColor: page.fgColor
+                    accentColor: page.accentColor
+                    dense: page.compact
                     onClicked: tocDrawer.close()
                 }
+            }
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 1
+                color: page.dividerColor
             }
 
             ETreeView {
@@ -435,8 +503,10 @@ Page {
                 Layout.fillHeight: true
                 model: backEnd.tocModel
                 fontPixelSize: Math.max(14, settings.fontSize - 2)
-                rowMinHeight: page.compact ? 44 : 36
+                rowMinHeight: page.compact ? 44 : 38
                 foreground: page.fgColor
+                highlightColor: page.accentColor
+                dark: settings.dark
                 onItemSelected: (name, path) => {
                     tocDrawer.close();
                     const hashPos = String(path).indexOf('#');
@@ -455,24 +525,35 @@ Page {
         height: parent.height
         modal: true
         background: Rectangle { color: page.bgColor }
+        onOpened: page.chromeVisible = true
+        onClosed: page.chromeActivity()
 
         ColumnLayout {
             anchors.fill: parent
-            anchors.margins: 8
+            anchors.margins: 12
             spacing: 6
 
             RowLayout {
                 Layout.fillWidth: true
                 Label {
                     text: "书库"
-                    font.pixelSize: settings.fontSize
+                    font.pixelSize: 18
+                    font.bold: true
                     color: page.fgColor
                     Layout.fillWidth: true
                 }
-                Button {
+                ChromeButton {
                     text: "✕"
+                    fgColor: page.fgColor
+                    accentColor: page.accentColor
+                    dense: page.compact
                     onClicked: libDrawer.close()
                 }
+            }
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 1
+                color: page.dividerColor
             }
 
             Label {
@@ -492,8 +573,10 @@ Page {
                 Layout.fillHeight: true
                 model: backEnd.epubModel
                 fontPixelSize: Math.max(14, settings.fontSize - 2)
-                rowMinHeight: page.compact ? 44 : 36
+                rowMinHeight: page.compact ? 44 : 38
                 foreground: page.fgColor
+                highlightColor: page.accentColor
+                dark: settings.dark
                 onItemSelected: (name, path) => {
                     libDrawer.close();
                     page.openBook(path);
@@ -502,16 +585,21 @@ Page {
 
             RowLayout {
                 Layout.fillWidth: true
-                Button {
+                spacing: 8
+                ChromeButton {
                     text: "打开文件…"
+                    fgColor: page.fgColor
+                    accentColor: page.accentColor
+                    dense: page.compact
                     Layout.fillWidth: true
-                    implicitHeight: page.compact ? 44 : implicitHeight
                     onClicked: fileDialog.open()
                 }
-                Button {
+                ChromeButton {
                     text: "选择文件夹…"
+                    fgColor: page.fgColor
+                    accentColor: page.accentColor
+                    dense: page.compact
                     Layout.fillWidth: true
-                    implicitHeight: page.compact ? 44 : implicitHeight
                     onClicked: folderDialog.open()
                 }
             }
@@ -552,6 +640,14 @@ Page {
 
     Dialog {
         id: errorDialog
+        onOpened: page.chromeVisible = true
+        onClosed: page.chromeActivity()
+        background: Rectangle {
+            color: page.surfaceColor
+            radius: 10
+            border.width: 1
+            border.color: page.dividerColor
+        }
         modal: true
         anchors.centerIn: parent
         width: Math.min(parent.width * 0.9, 440)
@@ -566,6 +662,13 @@ Page {
 
     Dialog {
         id: aboutDialog
+        onClosed: page.chromeActivity()
+        background: Rectangle {
+            color: page.surfaceColor
+            radius: 10
+            border.width: 1
+            border.color: page.dividerColor
+        }
         modal: true
         anchors.centerIn: parent
         // Responsive in both orientations: sized against the WINDOW (not
@@ -616,11 +719,12 @@ Page {
         }
 
         onOpened: {
+            page.chromeVisible = true;
             aboutFlick.contentY = 0;
             aboutFlick.contentX = 0;
         }
 
-        footer: Item {
+            footer: Item {
             implicitHeight: aboutCloseButton.implicitHeight + 8
             Button {
                 id: aboutCloseButton
@@ -638,6 +742,14 @@ Page {
     Dialog {
         id: renditionDialog
         objectName: "renditionDialog"
+        onOpened: page.chromeVisible = true
+        onClosed: page.chromeActivity()
+        background: Rectangle {
+            color: page.surfaceColor
+            radius: 10
+            border.width: 1
+            border.color: page.dividerColor
+        }
         modal: true
         anchors.centerIn: parent
         width: Math.min(parent.width * 0.9, 420)
@@ -671,140 +783,188 @@ Page {
         }
     }
 
-    header: ToolBar {
-        visible: page.chromeVisible || !page.compact
-        // Clear of the status bar / display cutout on edge-to-edge displays.
-        topPadding: SafeArea.margins.top
-        // Slimmer than the Material default (56dp) on mobile.
-        height: page.mobileOs ? 46 + topPadding : implicitHeight
-
-        RowLayout {
-            anchors.fill: parent
-            Label {
-                text: backEnd.bookTitle || "EPUB 阅读器"
-                // Material ToolBar on Android is filled blue; the dark
-                // reading foreground is near-unreadable on it.
-                color: Qt.platform.os === "android" ? "white" : page.fgColor
-                elide: Text.ElideRight
-                Layout.fillWidth: true
-                Layout.leftMargin: 10
+    Menu {
+        id: chromeMenu
+        MenuItem {
+            text: "书库"
+            onTriggered: libDrawer.open()
+        }
+        MenuItem {
+            text: "浏览器预览"
+            onTriggered: {
+                if (backEnd.serverUrl)
+                    Qt.openUrlExternally(backEnd.serverUrl);
             }
-            Button {
-                // Text labels, not ☀/☾ glyphs: Android's default font has
-                // no glyph for them and they rendered as tofu boxes.
-                text: settings.dark ? "日间" : "夜间"
-                flat: true
-                ToolTip.text: settings.dark ? "浅色" : "深色"
-                ToolTip.visible: hovered
-                onClicked: settings.dark = !settings.dark
-            }
-            Button {
-                // Fullscreen toggling makes no sense on mobile (the window
-                // already fills the screen; showing "normal" would shrink
-                // it back to a floating window).
-                visible: !page.compact && !page.mobileOs
-                text: "全屏"
-                flat: true
-                ToolTip.text: "全屏 (F)"
-                ToolTip.visible: hovered
-                onClicked: page.toggleFullScreen()
-            }
-            Button {
-                visible: backEnd.renditionTitles.length > 1
-                text: "版本"
-                flat: true
-                ToolTip.text: "选择 rendition 版本"
-                ToolTip.visible: hovered
-                onClicked: renditionDialog.open()
-            }
-            Button {
-                text: "关于"
-                flat: true
-                onClicked: aboutDialog.open()
-            }
+        }
+        MenuItem {
+            text: "全屏"
+            visible: !page.compact && !page.mobileOs
+            onTriggered: page.toggleFullScreen()
+        }
+        MenuItem {
+            text: "选择版本…"
+            visible: backEnd.renditionTitles.length > 1
+            onTriggered: renditionDialog.open()
+        }
+        MenuSeparator {}
+        MenuItem {
+            text: "A− 缩小字号"
+            onTriggered: settings.fontSize = Math.max(14, settings.fontSize - 2)
+        }
+        MenuItem {
+            text: "A+ 放大字号"
+            onTriggered: settings.fontSize = Math.min(32, settings.fontSize + 2)
+        }
+        MenuItem {
+            text: "关于"
+            onTriggered: aboutDialog.open()
         }
     }
 
-    footer: ToolBar {
-        visible: page.chromeVisible || !page.compact
-        // Clear of the gesture bar on edge-to-edge mobile displays.
-        bottomPadding: SafeArea.margins.bottom
-        // Slimmer than Material default + 48dp buttons on mobile.
-        height: page.mobileOs ? 44 + bottomPadding : implicitHeight
+    header: Item {
+        implicitHeight: page.headerH
 
-        RowLayout {
+        ToolBar {
             anchors.fill: parent
-            spacing: page.compact ? 2 : 4
+            visible: page.chromeVisible
+            background: Rectangle { color: page.barColor }
+            topPadding: SafeArea.margins.top
 
-            // Compact (phone) layout: flat buttons with capped widths and
-            // a smaller font. The previous implicit widths (Material style
-            // minimums) summed past a phone's ~350dp width, pushing ‹ ›
-            // partly off-screen and A+/A- (the only way to shrink the text)
-            // completely out of reach. flat also fixes contrast: non-flat
-            // Material buttons inside a ToolBar drew a light pill with the
-            // toolbar's white foreground text on it.
-            Button {
-                text: "目录"
-                flat: true
-                implicitHeight: page.compact ? 44 : implicitHeight
-                Layout.preferredWidth: page.compact ? 52 : implicitWidth
-                onClicked: tocDrawer.open()
+            RowLayout {
+                anchors.fill: parent
+                spacing: 2
+                ChromeButton {
+                    text: "目录"
+                    fgColor: page.fgColor
+                    accentColor: page.accentColor
+                    dense: page.compact
+                    onClicked: tocDrawer.open()
+                }
+                Label {
+                    text: backEnd.bookTitle || "NestRead"
+                    color: page.fgColor
+                    font.pixelSize: 15
+                    font.bold: true
+                    horizontalAlignment: Text.AlignHCenter
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                }
+                Item {
+                    Layout.preferredWidth: 20
+                    Layout.preferredHeight: 20
+                    BusyIndicator {
+                        anchors.centerIn: parent
+                        visible: backEnd.busy
+                        running: visible
+                        width: 16
+                        height: 16
+                    }
+                }
+                ChromeButton {
+                    // Text labels, not ☀/☾ glyphs: Android's default font has
+                    // no glyph for them and they rendered as tofu boxes.
+                    text: settings.dark ? "日间" : "夜间"
+                    fgColor: page.fgColor
+                    accentColor: page.accentColor
+                    dense: page.compact
+                    onClicked: settings.dark = !settings.dark
+                }
+                ChromeButton {
+                    text: "菜单"
+                    fgColor: page.fgColor
+                    accentColor: page.accentColor
+                    dense: page.compact
+                    onClicked: chromeMenu.popup()
+                }
             }
-            Button {
-                text: "书库"
-                flat: true
-                implicitHeight: page.compact ? 44 : implicitHeight
-                Layout.preferredWidth: page.compact ? 52 : implicitWidth
-                onClicked: libDrawer.open()
+        }
+
+        // Reveal the chrome again from the reserved band when it is hidden.
+        MouseArea {
+            anchors.fill: parent
+            hoverEnabled: true
+            acceptedButtons: Qt.NoButton
+            visible: !page.chromeVisible
+            onPositionChanged: page.chromeActivity()
+        }
+    }
+
+    footer: Item {
+        implicitHeight: page.footerH
+
+        ToolBar {
+            anchors.fill: parent
+            visible: page.chromeVisible
+            topPadding: 2
+            bottomPadding: SafeArea.margins.bottom
+            background: Rectangle { color: page.barColor }
+
+            RowLayout {
+                anchors.fill: parent
+                spacing: 4
+
+                ChromeButton {
+                    text: "‹"
+                    fontSize: 18
+                    fgColor: page.fgColor
+                    accentColor: page.accentColor
+                    dense: page.compact
+                    Layout.preferredWidth: page.compact ? 40 : 44
+                    onClicked: page.previousPage()
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    spacing: 0
+                    Label {
+                        readonly property bool hasBook: backEnd.chapterCount > 0
+                        text: hasBook
+                              ? (backEnd.currentChapter + 1) + "/" + backEnd.chapterCount
+                                + " · " + page.currentPage + "/" + page.pageCount
+                              : (page.compact ? "未打开" : "尚未打开书籍（可拖放 .epub 文件到此处）")
+                        color: page.fgColor
+                        opacity: 0.6
+                        font.pixelSize: 11
+                        elide: Text.ElideMiddle
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    ProgressSlider {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 14
+                        value: page.readingProgress
+                        accentColor: page.accentColor
+                        onSeek: (v) => {
+                            if (backEnd.chapterCount > 0) {
+                                const idx = Math.min(backEnd.chapterCount - 1,
+                                                     Math.floor(v * backEnd.chapterCount));
+                                backEnd.loadPageByIndex(idx);
+                            }
+                            page.chromeActivity();
+                        }
+                    }
+                }
+                ChromeButton {
+                    text: "›"
+                    fontSize: 18
+                    fgColor: page.fgColor
+                    accentColor: page.accentColor
+                    dense: page.compact
+                    Layout.preferredWidth: page.compact ? 40 : 44
+                    onClicked: page.nextPage()
+                }
             }
-            Button {
-                visible: backEnd.renditionTitles.length > 1
-                text: "版本"
-                flat: true
-                implicitHeight: page.compact ? 44 : implicitHeight
-                Layout.preferredWidth: page.compact ? 52 : implicitWidth
-                onClicked: renditionDialog.open()
-            }
-            Button {
-                text: "‹"
-                flat: true
-                implicitHeight: page.compact ? 44 : implicitHeight
-                Layout.preferredWidth: page.compact ? 44 : implicitWidth
-                onClicked: page.previousPage()
-            }
-            Label {
-                readonly property bool hasBook: backEnd.chapterCount > 0
-                text: hasBook
-                      ? (backEnd.currentChapter + 1) + "/" + backEnd.chapterCount
-                        + " · " + page.currentPage + "/" + page.pageCount
-                      : (page.compact ? "未打开" : "尚未打开书籍（可拖放 .epub 文件到此处）")
-                color: Qt.platform.os === "android" ? "white" : page.fgColor
-                elide: Text.ElideMiddle
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                horizontalAlignment: Text.AlignHCenter
-            }
-            Button {
-                text: "›"
-                flat: true
-                implicitHeight: page.compact ? 44 : implicitHeight
-                Layout.preferredWidth: page.compact ? 44 : implicitWidth
-                onClicked: page.nextPage()
-            }
-            Button {
-                text: "A-"
-                flat: true
-                implicitHeight: page.compact ? 44 : implicitHeight
-                Layout.preferredWidth: page.compact ? 42 : implicitWidth
-                onClicked: settings.fontSize = Math.max(14, settings.fontSize - 2)
-            }
-            Button {
-                text: "A+"
-                flat: true
-                implicitHeight: page.compact ? 44 : implicitHeight
-                Layout.preferredWidth: page.compact ? 42 : implicitWidth
-                onClicked: settings.fontSize = Math.min(32, settings.fontSize + 2)
-            }
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            hoverEnabled: true
+            acceptedButtons: Qt.NoButton
+            visible: !page.chromeVisible
+            onPositionChanged: page.chromeActivity()
         }
     }
 
@@ -899,6 +1059,7 @@ Page {
         function onFileLoaded(title) {
             page.suppressRenditionPicker = false;
             page.forceActiveFocus();
+            page.chromeActivity();
         }
         function onRenditionsChanged() {
             if (page.suppressRenditionPicker || backEnd.renditionTitles.length < 2)

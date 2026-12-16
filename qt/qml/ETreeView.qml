@@ -1,19 +1,24 @@
 import QtQuick
 import QtQuick.Controls
 
+// Flat, Foliate-like tree list used by the TOC and library drawers:
+// no zebra stripes or per-row borders, a soft rounded hover/selection fill
+// and an accent-coloured disclosure chevron.
 TreeView {
     id: treeView
 
     property int fontPixelSize: 16
     property int rowMinHeight: 36
     property color foreground: "#222222"
-    property color highlightColor: "#d6c540"
-    property color altColor: "#eeeeee"
+    property color highlightColor: "#2f6b9a"
+    property bool dark: false
+    readonly property color hoverFill: Qt.rgba(highlightColor.r, highlightColor.g, highlightColor.b, 0.10)
+    readonly property color currentFill: Qt.rgba(highlightColor.r, highlightColor.g, highlightColor.b, 0.16)
 
     signal itemSelected(display: string, path: string)
     signal itemHovered(display: string, path: string)
 
-    alternatingRows: true
+    alternatingRows: false
     selectionModel: ItemSelectionModel {
         id: selectModel
         model: treeView.model
@@ -33,18 +38,18 @@ TreeView {
         required property int column
         required property bool current
 
-        readonly property real indentation: 18
-        readonly property real padding: 6
+        readonly property real indentation: 16
+        readonly property real padding: 8
         readonly property bool showIndicator: isTreeNode && hasChildren > 0
 
         Rectangle {
             anchors.fill: parent
-            border.width: 1
-            border.color: "grey"
-            color: rowItem.current ? treeView.highlightColor
-                 : hoverHandler.hovered ? treeView.highlightColor
-                 : (treeView.alternatingRows && rowItem.row % 2 !== 0)
-                   ? treeView.altColor : Qt.lighter(treeView.altColor, 1.15)
+            anchors.margins: 2
+            radius: 6
+            color: rowItem.current ? treeView.currentFill
+                 : hoverHandler.hovered ? treeView.hoverFill
+                 : "transparent"
+            Behavior on color { ColorAnimation { duration: 80 } }
         }
 
         HoverHandler {
@@ -63,8 +68,8 @@ TreeView {
             anchors.verticalCenter: parent.verticalCenter
             visible: rowItem.showIndicator
             text: "▶"
-            font.pixelSize: treeView.fontPixelSize
-            color: treeView.foreground
+            font.pixelSize: Math.max(10, treeView.fontPixelSize - 4)
+            color: treeView.highlightColor
             rotation: rowItem.expanded ? 90 : 0
             Behavior on rotation {
                 NumberAnimation { duration: 100 }

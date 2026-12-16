@@ -141,6 +141,9 @@ pub struct Reader {
     last_flip_at: Option<Instant>,
     press: Option<(f32, f32)>,
     fullscreen: bool,
+    // Last user interaction with the chrome; the poll timer hides the
+    // header/footer on desktop after a few idle seconds (Foliate behaviour).
+    last_chrome_activity: Instant,
     // Rendering
     rendered: HashMap<usize, slint::Image>,
     rendered_bytes: HashMap<usize, Arc<(u32, u32, Vec<u8>)>>,
@@ -235,6 +238,7 @@ impl Reader {
             last_flip_at: None,
             press: None,
             fullscreen: false,
+            last_chrome_activity: Instant::now(),
             rendered: HashMap::new(),
             rendered_bytes: HashMap::new(),
             rendered_bytes_key: (0, false),
@@ -285,6 +289,43 @@ impl Reader {
             "尚未打开书籍（点“书库 → 打开文件…”或拖入 .epub 文件）".to_string()
         };
         ui.set_center_label(label.into());
+        let progress = if self.spines.is_empty() {
+            0.0
+        } else {
+            let pages = self.page_count().max(1) as f32;
+            let in_chapter = self.current_page.saturating_sub(1) as f32 / pages;
+            ((self.current_chapter as f32 + in_chapter) / self.spines.len() as f32)
+                .clamp(0.0, 1.0)
+        };
+        ui.set_reading_progress(progress);
+    }
+
+    /// Any interaction keeps the chrome alive and reveals it when hidden.
+    fn chrome_activity(&mut self, ui: &AppWindow) {
+        self.last_chrome_activity = Instant::now();
+        if !ui.get_chrome_visible() {
+            ui.set_chrome_visible(true);
+        }
+    }
+
+    /// Desktop-only auto-hide: Foliate's window controls disappear while
+    /// reading. Bars keep their layout height, so this never re-paginates.
+    fn maybe_autohide_chrome(&mut self, ui: &AppWindow) {
+        if self.spines.is_empty()
+            || ui.get_is_mobile()
+            || self.busy
+            || !ui.get_chrome_visible()
+            || ui.get_show_toc()
+            || ui.get_show_library()
+            || ui.get_show_about_dialog()
+            || ui.get_show_error_dialog()
+            || ui.get_show_rendition_dialog()
+        {
+            return;
+        }
+        if self.last_chrome_activity.elapsed() >= Duration::from_secs(5) {
+            ui.set_chrome_visible(false);
+        }
     }
 
     fn push_snapshot(&self) {
@@ -428,6 +469,8 @@ impl Reader {
 
         ui.set_book_title(self.title.clone().into());
         ui.set_window_title(window_title_for(&self.title).into());
+        ui.set_chrome_visible(true);
+        self.last_chrome_activity = Instant::now();
         let titles: Vec<slint::SharedString> = self.rendition_titles.iter().map(|t| t.clone().into()).collect();
         ui.set_rendition_titles(slint::ModelRc::new(slint::VecModel::from(titles)));
         ui.set_current_rendition(book.rendition_index as i32);
@@ -498,6 +541,22 @@ impl Reader {
         }
         let rel = self.spines[index].clone();
         self.load_page(ui, &rel);
+    }
+
+    /// Jump to a whole-book position from the footer progress slider.
+    fn seek_to(&mut self, ui: &AppWindow, progress: f32) {
+        if self.spines.is_empty() {
+            return;
+        }
+        self.chrome_activity(ui);
+        let p = progress.clamp(0.0, 1.0);
+        let index = ((p * self.spines.len() as f32).floor() as usize)
+            .min(self.spines.len() - 1);
+        if index == self.current_chapter {
+            return;
+        }
+        self.jump_to_last = false;
+        self.load_page_by_index(ui, index);
     }
 
     fn set_current_chapter(&mut self, ui: &AppWindow, chapter: usize) {
@@ -867,11 +926,13 @@ impl Reader {
 
     // -- pointer / wheel ------------------------------------------------------
 
-    fn page_press(&mut self, _ui: &AppWindow, x: f32, y: f32) {
+    fn page_press(&mut self, ui: &AppWindow, x: f32, y: f32) {
+        self.chrome_activity(ui);
         self.press = Some((x, y));
     }
 
     fn page_release(&mut self, ui: &AppWindow, x: f32, y: f32) {
+        self.chrome_activity(ui);
         let Some((px, py)) = self.press.take() else { return };
         if self.flip.is_some() {
             return;
@@ -907,13 +968,15 @@ impl Reader {
             self.prev_page(ui);
         } else if fx > 0.72 && vy > 0.08 && vy < 0.92 {
             self.next_page(ui);
-        } else if ui.get_compact() && vy > 0.3 && vy < 0.7 {
+        } else if vy > 0.3 && vy < 0.7 {
             let cur = ui.get_chrome_visible();
             ui.set_chrome_visible(!cur);
+            self.last_chrome_activity = Instant::now();
         }
     }
 
     fn page_move(&mut self, ui: &AppWindow, x: f32, y: f32) {
+        self.chrome_activity(ui);
         if self.press.is_some() || ui.get_compact() {
             ui.set_link_hovered(false);
             ui.set_link_tooltip("".into());
@@ -934,6 +997,7 @@ impl Reader {
     }
 
     fn wheel_turn(&mut self, ui: &AppWindow, next: bool) {
+        self.chrome_activity(ui);
         if ui.get_show_toc()
             || ui.get_show_library()
             || ui.get_show_error_dialog()
@@ -1224,6 +1288,7 @@ impl Reader {
             self.expand_toc_depth2();
             self.rebuild_toc_rows(ui);
             ui.set_show_toc(true);
+            self.chrome_activity(ui);
         }
     }
 
@@ -1232,6 +1297,7 @@ impl Reader {
             ui.set_show_library(false);
         } else {
             ui.set_show_library(true);
+            self.chrome_activity(ui);
         }
     }
 
@@ -1358,69 +1424,6 @@ impl Reader {
         self.metrics = Some(new_metrics);
         self.start_slicing(ui);
     }
-}
-
-fn format_clock() -> String {
-    // WebAssembly: SystemTime::now() is unimplemented on wasm32-unknown-unknown.
-    #[cfg(target_arch = "wasm32")]
-    {
-        let d = js_sys::Date::new_0();
-        return format!(
-            "{:04}-{:02}-{:02} {:02}:{:02}",
-            d.get_full_year(),
-            d.get_month() + 1,
-            d.get_date(),
-            d.get_hours(),
-            d.get_minutes()
-        );
-    }
-    // Local time via libc localtime_r on Unix; UTC fallback elsewhere.
-    #[cfg(unix)]
-    unsafe {
-        #[repr(C)]
-        struct CTm {
-            tm_sec: i32,
-            tm_min: i32,
-            tm_hour: i32,
-            tm_mday: i32,
-            tm_mon: i32,
-            tm_year: i32,
-            tm_wday: i32,
-            tm_yday: i32,
-            tm_isdst: i32,
-        }
-        extern "C" {
-            fn time(t: *mut i64) -> i64;
-            fn localtime_r(timep: *const i64, result: *mut CTm) -> *mut CTm;
-        }
-        let mut t: i64 = 0;
-        time(&mut t);
-        let mut tm = CTm { tm_sec: 0, tm_min: 0, tm_hour: 0, tm_mday: 0, tm_mon: 0, tm_year: 0, tm_wday: 0, tm_yday: 0, tm_isdst: 0 };
-        if !localtime_r(&t, &mut tm).is_null() {
-            return format!("{:04}-{:02}-{:02} {:02}:{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min);
-        }
-    }
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    let days = secs.div_euclid(86400);
-    let sod = secs.rem_euclid(86400);
-    let (y, m, d) = civil_from_days(days);
-    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", sod / 3600, (sod % 3600) / 60)
-}
-
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719468;
-    let era = if z >= 0 { z } else { z - 146096 } / 146097;
-    let doe = (z - era * 146097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
 /// Prepare CHANGES.md for the About dialog's StyledText renderer:
@@ -1558,7 +1561,6 @@ fn gfm_to_styled_subset(md: &str) -> String {
             Event::TaskListMarker(checked) => {
                 out.push_str(if checked { "[x] " } else { "[ ] " });
             }
-            _ => {}
         }
     }
     out
@@ -1660,7 +1662,6 @@ pub fn run() {
         }.into());
     }
     ui.set_about_text(about_styled_text());
-    ui.set_clock_text(format_clock().into());
 
     // Initial (desktop) window size is declared in .slint.
 
@@ -1704,6 +1705,22 @@ pub fn run() {
         ui.on_page_move(move |x, y| {
             let ui = weak.unwrap();
             st.borrow_mut().page_move(&ui, x, y);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = state.clone();
+        ui.on_chrome_activity(move || {
+            let ui = weak.unwrap();
+            st.borrow_mut().chrome_activity(&ui);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = state.clone();
+        ui.on_seek_to(move |progress| {
+            let ui = weak.unwrap();
+            st.borrow_mut().seek_to(&ui, progress);
         });
     }
     {
@@ -1945,6 +1962,7 @@ pub fn run() {
                 }
             }
             st.apply_pending_metrics(&ui);
+            st.maybe_autohide_chrome(&ui);
             // Re-render if the pixel scale changed (monitor move / zoom).
             let scale_bits = Reader::current_scale(&ui).to_bits();
             if st.rendered_scale_bits != 0 && st.rendered_scale_bits != scale_bits {
@@ -1954,18 +1972,6 @@ pub fn run() {
         });
         std::mem::forget(timer);
     }
-    // Clock timer (20 s, minute precision).
-    {
-        let weak = ui.as_weak();
-        let timer = slint::Timer::default();
-        timer.start(slint::TimerMode::Repeated, Duration::from_secs(20), move || {
-            if let Some(ui) = weak.upgrade() {
-                ui.set_clock_text(format_clock().into());
-            }
-        });
-        std::mem::forget(timer);
-    }
-
     // Startup restore: initial book (CLI arg / VIEW intent) else last book;
     // library folder else platform Downloads (desktop only).
     {

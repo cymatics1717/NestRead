@@ -67,14 +67,14 @@ adb install -r build/Android/android-build-appnestread/build/outputs/apk/debug/a
 
 - **部署响应头**：`wasm_multithread` kit 需要同源隔离，静态服务器必须返回 `Cross-Origin-Opener-Policy: same-origin` 与 `Cross-Origin-Embedder-Policy: require-corp`，否则页面停在 Loading；singlethread kit 无此要求；
 - **打开书籍**：通过文件选择对话框或拖放 `.epub` 到画布（文件以 `weblocalfile:` Blob 形式提供）；整本书会一次性读入内存、解析与分页在主线程同步执行（大章节时界面可能短暂无响应）；
-- **浏览器预览不可用**：浏览器页面不能监听 TCP 端口，本地 HTTP 预览服务在 Wasm 上自动禁用，状态栏不显示服务器地址；
+- **浏览器预览不可用**：浏览器页面不能监听 TCP 端口，本地 HTTP 预览服务在 Wasm 上自动禁用，菜单中的「浏览器预览」不可用；
 - **编码**：UTF-8/UTF-16 与 GBK、Big5（简/繁）章节按声明解码；Shift-JIS/EUC-JP/EUC-KR 尚未解码。
 
 ## 使用方式
 
 - **打开书**：拖放 `.epub` 文件到窗口、点「书库 → 打开文件」、在书库抽屉里点选，或从命令行传入路径；
 - **书库**：在应用内选一个文件夹扫描其中的 `.epub`（含子目录），之后可随时切换；
-- **浏览器预览**：点击底部状态栏的服务器地址在浏览器打开，点击页面上的「☰ 目录」看目录，底部按钮可翻章、开书库、调字体。
+- **浏览器预览**：从页眉「菜单 → 浏览器预览」在浏览器打开，点击页面上的「☰ 目录」看目录，底部按钮可翻章、开书库、调字体。
 
 快捷键：
 
@@ -94,7 +94,7 @@ adb install -r build/Android/android-build-appnestread/build/outputs/apk/debug/a
 |---|---|
 | `main.cpp` | 启动入口：应用信息、QML 引擎、浏览器图片网络拦截 |
 | `epubreader.hpp/.cpp` | 阅读器后端：EPUB 解析、懒解压虚拟层、分页切片、书库扫描、本地 HTTP 服务 |
-| `qml/Main.qml` | 窗口与状态栏 |
+| `qml/Main.qml` | 窗口与页面栈 |
 | `qml/EPage.qml` | 阅读界面：正文、3D 翻页、目录/书库抽屉、对话框与设置 |
 | `qml/ETreeView.qml` | 目录/书库树列表 |
 | `docs/browser-preview.png` | 浏览器预览截图 |

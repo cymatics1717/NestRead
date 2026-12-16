@@ -64,7 +64,7 @@ Non-goals:
 ```text
 ┌──────────────────────────────────────────────────────────────┐
 │ QML UI                                                       │
-│ Main.qml / EPage.qml / ETreeView.qml                         │
+│ Main.qml / EPage.qml / ETreeView.qml / ChromeButton.qml …     │
 │ Drawer, Dialog, Keys, Tap/Wheel, Settings                    │
 └──────────────────────────────┬───────────────────────────────┘
                                │ properties / slots / signals
@@ -99,9 +99,11 @@ Main file responsibilities:
 | `main.cpp` | App initialization, QML engine, context objects, command-line initial book, QML network access manager factory |
 | `epubreader.hpp` | Properties/slots/signals exposed to QML, internal state and data structures |
 | `epubreader.cpp` | ZIP indexing, EPUB metadata and TOC parsing, chapter loading, pagination slicing, library scan, HTTP service, image resource serving |
-| `qml/Main.qml` | Window, page stack, status bar, clock, busy indicator |
+| `qml/Main.qml` | Window and page stack |
 | `qml/EPage.qml` | Reading page, paging gestures, TOC/library drawers, dialogs, settings and reading position |
 | `qml/ETreeView.qml` | Tree-list delegate and selection signal over `QStandardItemModel` |
+| `qml/ChromeButton.qml` | Shared flat header/footer button style |
+| `qml/ProgressSlider.qml` | Draggable whole-book progress slider for the footer |
 | `res.qrc` | Packaging of QML and resource files; no `qt_add_qml_module` re-registration of the same QML |
 
 ## 3. Core Data Model
@@ -319,9 +321,11 @@ Security boundary: listening is loopback-only, but a random port is not authenti
 
 ### 10.1 Page structure
 
-- `Main.qml` hosts a single reading page in a `StackView`; its footer shows the book title, server busy state, clock and server entry point;
+- `Main.qml` hosts a single reading page in a `StackView`; the former window status strip is gone and the book title, busy indicator, clock and server entry point now live in the `EPage.qml` footer;
 - `EPage.qml` contains the body area, TOC drawer, library drawer, file/folder pickers, About and error dialogs, and the busy overlay;
-- `ETreeView.qml` handles expand indicators, whole-row selection and desktop hover signals; row clicks toggle expansion only in the indicator area and select + emit `itemSelected(display, path)` elsewhere.
+- `ETreeView.qml` handles expand indicators, whole-row selection and desktop hover signals; row clicks toggle expansion only in the indicator area and select + emit `itemSelected(display, path)` elsewhere; rows are flat with a rounded hover/selection fill instead of zebra stripes and borders;
+- `ChromeButton.qml` is the shared flat header/footer button (rounded hover/pressed fill, no pill).
+- Header and footer can be hidden: a centre-band tap toggles them, and on desktop a 1 s idle poll hides them after 5 s without activity; pointer movement over the page or the reserved bands restores them. Both live in fixed-height `Item`s, so hiding only changes their background/content and never the reading viewport (no re-pagination). Body text is capped at a 920 px measure and centred (padding 14 compact / 40 desktop). The layout follows Foliate: TOC on the header's left, the book title centred, a busy slot / day-night / menu on the right; the footer is just `‹`, a draggable progress slider (chapter/page location above it; releasing calls `loadPageByIndex(floor(progress × chapters))`) and `›`. The menu holds library, browser preview, fullscreen, rendition, font size and about; the old footer buttons, clock and the `Main.qml` status strip are gone.
 
 ### 10.2 Responsive strategy
 
@@ -385,7 +389,7 @@ CMake dependencies: `Core`, `CorePrivate`, `Quick`, `Xml`, `Network`, `HttpServe
   - **Build (CLI)**: JDK 17 is mandatory (this machine's system Java is 8, which fails Gradle); the Qt toolchain locates the NDK toolchain via `ANDROID_NDK_ROOT` (passing `ANDROID_NDK` instead falls back to the host compiler, producing the wrong target type and failing deployment-settings generation with “not a valid android executable target”); `QT_HOST_PATH` (desktop kit), `QT_ANDROID_ABIS` and `QT_USE_TARGET_ANDROID_BUILD_DIR=ON` are also required. Full commands: see README;
   - **Window and insets**: `Main.qml` uses full-screen size on mobile platforms (the old 80%×85% size was honored as a freeform window on Android 16, leaving ~283dp logical width and overflowing the compact footer); `SafeArea.margins` keeps header/footer clear of the status and gesture bars; `main.cpp` pins the light `ColorScheme` on Android so Qt applies the dark status-icon appearance hint (the in-app dark mode only restyles the reading page) and the Material control colors stay consistent. The system-bar theme is additionally declared in `android/res/values/styles.xml` (`windowLightStatusBar`);
   - **Compact layout**: footer buttons are all `flat` with capped widths (non-flat Material buttons inside a ToolBar drew a light pill with white foreground text — nearly unreadable); header dark-mode/fullscreen buttons use text labels “夜间/日间”/“全屏” (`☾/⛶` have no glyphs in Android's default font and rendered as tofu), and the fullscreen button is hidden on mobile; mobile default font size is 17px;
-  - **Bar heights**: mobile header 46dp, footer 44dp, `Main.qml` status strip 32dp (plus safe-area insets), below Material's default toolbar heights;
+  - **Bar heights**: mobile header 46dp, footer 48dp (plus safe-area insets), desktop header 46dp, footer 44dp; the former `Main.qml` 32dp status strip is removed. All below Material's default toolbar heights;
   - **Swipe paging**: a `DragHandler` (`CanTakeOverFromAnything`, taking over from the TapHandler past the style drag threshold) on the body text accumulates `translation` deltas — note `translation` is already reset to zero by the time the release-side `activeChanged(false)` handler runs, so the accumulated deltas must be used (verified): horizontal displacement ≥ max(48dp, 12% of page width) with horizontal dominance flips next (swipe left) / previous (swipe right); vertical swipes do not flip;
   - **Back key**: Android Back arrives at `Page.Keys` as Escape/Backspace and closes layers in order — dialogs → drawers → flip animation → hidden chrome — passing through to exit only at the top level (previously it closed the window immediately, even with a drawer open);
   - **File sources (SAF)**: under scoped storage there is no permission to scan `/sdcard/Download` by path, so the library goes through system-picker grants: folder selection takes the tree URI from `selectedFolder` (earlier code used `currentFolder`, which on Android always stayed at the initial app-private directory, so selecting Download still scanned nothing), and `QDir` enumerates the tree URI through Qt's content engine to document URIs; single files and folder entries alike are used via `content://`;

@@ -3,6 +3,8 @@
         <file>qml/Main.qml</file>
         <file>qml/EPage.qml</file>
         <file>qml/ETreeView.qml</file>
+        <file>qml/ChromeButton.qml</file>
+        <file>qml/ProgressSlider.qml</file>
         <file alias="CHANGES.md">../CHANGES.md</file>
     </qresource>
 </RCC>

@@ -16,10 +16,10 @@ pub struct PageColors {
 
 impl PageColors {
     pub fn light() -> PageColors {
-        PageColors { bg: [255, 248, 240], fg: [34, 34, 34], link: [25, 118, 210] }
+        PageColors { bg: [247, 243, 236], fg: [42, 38, 34], link: [47, 107, 154] }
     }
     pub fn dark() -> PageColors {
-        PageColors { bg: [32, 33, 36], fg: [232, 232, 232], link: [138, 180, 248] }
+        PageColors { bg: [22, 24, 27], fg: [230, 226, 218], link: [138, 180, 248] }
     }
 }
 
