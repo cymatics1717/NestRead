@@ -35,7 +35,10 @@ Page {
         property string lastBook: ""
         property string lastFolder: ""
         property string positions: "{}"
-        property int fontSize: 20
+        // 20px on a ~800dp desktop window is ~40 chars/line; on a ~350dp
+        // phone it would be ~12. Start phones smaller (user-adjustable,
+        // and the choice is persisted from the first run onwards).
+        property int fontSize: (Qt.platform.os === "android" || Qt.platform.os === "ios") ? 17 : 20
         property bool dark: false
         property string renditionChoices: "{}"
     }
@@ -174,24 +177,36 @@ Page {
 
     onCurrentPageChanged: page.updatePageText()
 
+    // On Android, StandardPaths.DownloadLocation is the app-private
+    // external-files directory (empty and useless as a starting point),
+    // and the system picker ignores an initial folder it cannot map.
+    // Leave currentFolder empty there and let the picker start at Recents.
+    readonly property bool mobileOs: Qt.platform.os === "android" || Qt.platform.os === "ios"
+    readonly property url defaultFolder: page.mobileOs ? "" : StandardPaths.writableLocation(StandardPaths.DownloadLocation)
+
     FileDialog {
         id: fileDialog
         title: "打开 EPUB"
         fileMode: FileDialog.OpenFile
         nameFilters: ["EPUB (*.epub)"]
-        currentFolder: settings.lastFolder
-                       ? settings.lastFolder : StandardPaths.writableLocation(StandardPaths.DownloadLocation)
-        onAccepted: page.openBook(selectedFile)
+        currentFolder: settings.lastFolder ? settings.lastFolder : page.defaultFolder
+        onAccepted: {
+            libDrawer.close();
+            page.openBook(selectedFile);
+        }
     }
 
     FolderDialog {
         id: folderDialog
         title: "选择书库文件夹"
-        currentFolder: settings.lastFolder
-                       ? settings.lastFolder : StandardPaths.writableLocation(StandardPaths.DownloadLocation)
+        currentFolder: settings.lastFolder ? settings.lastFolder : page.defaultFolder
         onAccepted: {
-            settings.lastFolder = currentFolder;
-            backEnd.loadFolder(currentFolder);
+            // selectedFolder is the user's choice; currentFolder stays at
+            // the initial directory (on Android the platform helper returns
+            // the picked tree in selectedFiles, not in directory()).
+            const picked = selectedFolder.toString() ? selectedFolder : currentFolder;
+            settings.lastFolder = picked;
+            backEnd.loadFolder(picked);
         }
     }
 
@@ -424,6 +439,17 @@ Page {
                 }
             }
 
+            Label {
+                visible: backEnd.libraryCount === 0
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: page.mobileOs
+                      ? "书库为空：用下方「选择文件夹…」选择含 EPUB 的文件夹（如 Download），或用「打开文件…」选择单个文件。"
+                      : "书库为空：用下方按钮选择文件夹或单个 EPUB 文件。"
+                color: page.fgColor
+                font.pixelSize: Math.max(14, settings.fontSize - 2)
+            }
+
             ETreeView {
                 id: libTree
                 Layout.fillWidth: true
@@ -472,6 +498,11 @@ Page {
             spacing: 8
             BusyIndicator {
                 anchors.horizontalCenter: parent.horizontalCenter
+                // Explicit size: the Material style otherwise reports a
+                // collapsed implicit height and the spinner is clipped
+                // behind the label below it.
+                width: 44
+                height: 44
                 running: parent.parent.visible
             }
             Label {
@@ -557,26 +588,35 @@ Page {
 
     header: ToolBar {
         visible: page.chromeVisible || !page.compact
+        // Clear of the status bar / display cutout on edge-to-edge displays.
+        topPadding: SafeArea.margins.top + 4
 
         RowLayout {
             anchors.fill: parent
             Label {
                 text: backEnd.bookTitle || "EPUB 阅读器"
-                color: page.fgColor
+                // Material ToolBar on Android is filled blue; the dark
+                // reading foreground is near-unreadable on it.
+                color: Qt.platform.os === "android" ? "white" : page.fgColor
                 elide: Text.ElideRight
                 Layout.fillWidth: true
                 Layout.leftMargin: 10
             }
             Button {
-                text: settings.dark ? "☀" : "☾"
+                // Text labels, not ☀/☾ glyphs: Android's default font has
+                // no glyph for them and they rendered as tofu boxes.
+                text: settings.dark ? "日间" : "夜间"
                 flat: true
                 ToolTip.text: settings.dark ? "浅色" : "深色"
                 ToolTip.visible: hovered
                 onClicked: settings.dark = !settings.dark
             }
             Button {
-                visible: !page.compact
-                text: "⛶"
+                // Fullscreen toggling makes no sense on mobile (the window
+                // already fills the screen; showing "normal" would shrink
+                // it back to a floating window).
+                visible: !page.compact && !page.mobileOs
+                text: "全屏"
                 flat: true
                 ToolTip.text: "全屏 (F)"
                 ToolTip.visible: hovered
@@ -600,31 +640,47 @@ Page {
 
     footer: ToolBar {
         visible: page.chromeVisible || !page.compact
+        // Clear of the gesture bar on edge-to-edge mobile displays.
+        bottomPadding: SafeArea.margins.bottom + 4
 
         RowLayout {
             anchors.fill: parent
-            spacing: 4
+            spacing: page.compact ? 2 : 4
 
+            // Compact (phone) layout: flat buttons with capped widths and
+            // a smaller font. The previous implicit widths (Material style
+            // minimums) summed past a phone's ~350dp width, pushing ‹ ›
+            // partly off-screen and A+/A- (the only way to shrink the text)
+            // completely out of reach. flat also fixes contrast: non-flat
+            // Material buttons inside a ToolBar drew a light pill with the
+            // toolbar's white foreground text on it.
             Button {
                 text: "目录"
+                flat: true
                 implicitHeight: page.compact ? 48 : implicitHeight
+                Layout.preferredWidth: page.compact ? 52 : implicitWidth
                 onClicked: tocDrawer.open()
             }
             Button {
                 text: "书库"
+                flat: true
                 implicitHeight: page.compact ? 48 : implicitHeight
+                Layout.preferredWidth: page.compact ? 52 : implicitWidth
                 onClicked: libDrawer.open()
             }
             Button {
                 visible: backEnd.renditionTitles.length > 1
                 text: "版本"
+                flat: true
                 implicitHeight: page.compact ? 48 : implicitHeight
+                Layout.preferredWidth: page.compact ? 52 : implicitWidth
                 onClicked: renditionDialog.open()
             }
             Button {
                 text: "‹"
+                flat: true
                 implicitHeight: page.compact ? 48 : implicitHeight
-                implicitWidth: page.compact ? 48 : implicitWidth
+                Layout.preferredWidth: page.compact ? 44 : implicitWidth
                 onClicked: page.previousPage()
             }
             Label {
@@ -632,26 +688,32 @@ Page {
                 text: hasBook
                       ? (backEnd.currentChapter + 1) + "/" + backEnd.chapterCount
                         + " · " + page.currentPage + "/" + page.pageCount
-                      : "尚未打开书籍（可拖放 .epub 文件到此处）"
-                color: page.fgColor
+                      : (page.compact ? "未打开" : "尚未打开书籍（可拖放 .epub 文件到此处）")
+                color: Qt.platform.os === "android" ? "white" : page.fgColor
                 elide: Text.ElideMiddle
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 horizontalAlignment: Text.AlignHCenter
             }
             Button {
                 text: "›"
+                flat: true
                 implicitHeight: page.compact ? 48 : implicitHeight
-                implicitWidth: page.compact ? 48 : implicitWidth
+                Layout.preferredWidth: page.compact ? 44 : implicitWidth
                 onClicked: page.nextPage()
             }
             Button {
-                text: "A−"
+                text: "A-"
+                flat: true
                 implicitHeight: page.compact ? 48 : implicitHeight
+                Layout.preferredWidth: page.compact ? 42 : implicitWidth
                 onClicked: settings.fontSize = Math.max(14, settings.fontSize - 2)
             }
             Button {
                 text: "A+"
+                flat: true
                 implicitHeight: page.compact ? 48 : implicitHeight
+                Layout.preferredWidth: page.compact ? 42 : implicitWidth
                 onClicked: settings.fontSize = Math.min(32, settings.fontSize + 2)
             }
         }
@@ -682,6 +744,29 @@ Page {
             settings.fontSize = Math.max(14, settings.fontSize - 2); break;
         case Qt.Key_Q:
             Qt.quit(); break;
+        case Qt.Key_Escape: case Qt.Key_Backspace:
+            // Android's Back button arrives as Escape/Backspace. Without
+            // this it falls through to the window and exits the app even
+            // with a drawer or dialog open. Close the topmost layer first;
+            // at the top level leave it unhandled so Back exits normally.
+            if (errorDialog.visible) {
+                errorDialog.close();
+            } else if (aboutDialog.visible) {
+                aboutDialog.close();
+            } else if (renditionDialog.visible) {
+                renditionDialog.close();
+            } else if (tocDrawer.visible) {
+                tocDrawer.close();
+            } else if (libDrawer.visible) {
+                libDrawer.close();
+            } else if (page.flipping) {
+                page.finishFlip();
+            } else if (page.compact && !page.chromeVisible) {
+                page.chromeVisible = true;
+            } else {
+                return; // leave the key unhandled
+            }
+            break;
         default:
             return; // leave the key unhandled
         }
@@ -772,12 +857,15 @@ Page {
 
         if (settings.lastFolder) {
             backEnd.loadFolder(settings.lastFolder);
-        } else {
+        } else if (!page.mobileOs) {
             const downloads = StandardPaths.writableLocation(StandardPaths.DownloadLocation);
             if (downloads) {
                 folderDialog.currentFolder = downloads;
                 backEnd.loadFolder(downloads);
             }
         }
+        // On mobile there is no default folder to scan (scoped storage):
+        // the library starts empty with a hint, and "选择文件夹…" grants
+        // access to the folder the user picks.
     }
 }

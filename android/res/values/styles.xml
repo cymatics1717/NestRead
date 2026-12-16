@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Edge-to-edge (targetSdk 36) draws the window under the system bars.
+         The area above the blue header is the light window background, so
+         the status/navigation icons must be the dark variants to stay
+         readable; with the default Qt theme they are white-on-white. -->
+    <style name="NestReadTheme" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>

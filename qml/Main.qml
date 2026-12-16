@@ -6,10 +6,14 @@ ApplicationWindow {
     id: root
     visible: true
 
-    // Desktop: 80% of the available screen. Phones: the OS gives us the full
-    // screen via desktopAvailable*, so this also works there.
-    width: Math.round(Screen.desktopAvailableWidth * 0.8)
-    height: Math.round(Screen.desktopAvailableHeight * 0.85)
+    // Phones/tablets always get the full screen. Setting an 80% size here
+    // is honored by Qt for Android (freeform window on Android 16), which
+    // left a white margin at the right/bottom and shrank the logical width
+    // so far that the compact toolbar overflowed off-screen.
+    readonly property bool mobile: Qt.platform.os === "android" || Qt.platform.os === "ios"
+
+    width: mobile ? Screen.width : Math.round(Screen.desktopAvailableWidth * 0.8)
+    height: mobile ? Screen.height : Math.round(Screen.desktopAvailableHeight * 0.85)
     minimumWidth: 320
     minimumHeight: 240
     title: backEnd.bookTitle ? (backEnd.bookTitle + " — " + Application.name)
@@ -24,6 +28,9 @@ ApplicationWindow {
     }
 
     footer: ToolBar {
+        // Keep the status bar clear of the gesture bar / home indicator
+        // on edge-to-edge Android 15+ displays.
+        bottomPadding: SafeArea.margins.bottom
         RowLayout {
             anchors.fill: parent
             anchors.leftMargin: 8
@@ -50,6 +57,7 @@ ApplicationWindow {
             }
             Label {
                 id: clockLabel
+                visible: root.width > 480
                 text: Qt.formatDateTime(new Date(), "yyyy-MM-dd hh:mm")
             }
         }

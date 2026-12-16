@@ -18,7 +18,9 @@
 #include <QImageReader>
 #include <QMimeDatabase>
 #include <QRegularExpression>
+#include <QCryptographicHash>
 #include <QSet>
+#include <QStandardPaths>
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -26,6 +28,12 @@
 #include <QTextLayout>
 #include <QTcpServer>
 #include <QtConcurrent>
+#if defined(Q_OS_ANDROID)
+#include <QJniEnvironment>
+#include <QJniObject>
+#include <qcoreapplication_platform.h>
+#include <qnativeinterface.h>
+#endif
 #include <QUrl>
 #include <QUrlQuery>
 #include <QtCore/private/qzipreader_p.h>
@@ -51,6 +59,178 @@ QString localPath(const QString &input)
         return QUrl(input).toLocalFile();
     return input;
 }
+
+#if defined(Q_OS_ANDROID)
+// JNI fallback copy through ContentResolver.openInputStream. Qt's Android
+// file engine only understands DocumentsProvider URIs; OEM file managers
+// (e.g. ColorOS) hand out their own provider URIs in VIEW intents
+// (content://com.coloros.filemanager/root/...), which QFile cannot open
+// even though the grant is valid. Runs on a worker thread.
+bool copyContentUriViaResolver(const QString &uri, const QString &tmpPath)
+{
+    QJniEnvironment jni;
+    JNIEnv *env = jni.jniEnv();
+    if (!env)
+        return false;
+    const auto takeException = [&]() {
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            return true;
+        }
+        return false;
+    };
+
+    QFile out(tmpPath);
+    if (!out.open(QIODevice::WriteOnly))
+        return false;
+    bool ok = false;
+    char data[64 * 1024];
+    do {
+        const jstring uriStr = env->NewStringUTF(uri.toUtf8().constData());
+        jclass uriClass = env->FindClass("android/net/Uri");
+        if (!uriStr || !uriClass || takeException())
+            break;
+        const jmethodID parse = env->GetStaticMethodID(
+            uriClass, "parse", "(Ljava/lang/String;)Landroid/net/Uri;");
+        jobject uriObj = parse ? env->CallStaticObjectMethod(uriClass, parse, uriStr) : nullptr;
+        if (!uriObj || takeException())
+            break;
+
+        const QJniObject activity = QNativeInterface::QAndroidApplication::context();
+        if (!activity.isValid())
+            break;
+        jclass ctxClass = env->GetObjectClass(activity.object());
+        const jmethodID getResolver =
+            ctxClass ? env->GetMethodID(ctxClass, "getContentResolver",
+                                        "()Landroid/content/ContentResolver;")
+                     : nullptr;
+        jobject resolver =
+            getResolver ? env->CallObjectMethod(activity.object(), getResolver) : nullptr;
+        if (!resolver || takeException())
+            break;
+        jclass resolverClass = env->GetObjectClass(resolver);
+        const jmethodID openInput =
+            resolverClass ? env->GetMethodID(resolverClass, "openInputStream",
+                                             "(Landroid/net/Uri;)Ljava/io/InputStream;")
+                          : nullptr;
+        jobject stream = openInput ? env->CallObjectMethod(resolver, openInput, uriObj) : nullptr;
+        if (!stream || takeException())
+            break;
+        jclass streamClass = env->GetObjectClass(stream);
+        const jmethodID read = streamClass ? env->GetMethodID(streamClass, "read", "([B)I") : nullptr;
+        const jmethodID close =
+            streamClass ? env->GetMethodID(streamClass, "close", "()V") : nullptr;
+        jbyteArray buf = env->NewByteArray(jint(sizeof(data)));
+        if (!read || !buf || takeException()) {
+            if (close)
+                env->CallVoidMethod(stream, close);
+            takeException();
+            break;
+        }
+        ok = true;
+        while (ok) {
+            const jint n = env->CallIntMethod(stream, read, buf);
+            if (takeException()) {
+                ok = false;
+                break;
+            }
+            if (n < 0)
+                break;
+            if (n == 0)
+                continue;
+            env->GetByteArrayRegion(buf, 0, n, reinterpret_cast<jbyte *>(data));
+            if (takeException() || out.write(data, n) != n) {
+                ok = false;
+                break;
+            }
+        }
+        if (close)
+            env->CallVoidMethod(stream, close);
+        takeException();
+    } while (false);
+
+    out.close();
+    if (!ok)
+        QFile::remove(tmpPath);
+    return ok;
+}
+
+// Copy a SAF content:// book into app-private storage and return the local
+// path (empty on failure). Reading the content URI directly works through
+// Qt's Android file engine, but every lazy zip entry reopens the provider
+// stream, and concurrent opens from the parse/slice worker threads and the
+// GUI thread can stall the UI. A local copy makes all later access plain
+// file I/O, survives the SAF grant expiring, and is reused while the
+// source size/mtime stay the same. Runs on a worker thread.
+QString copyContentBookToCache(const QString &uri)
+{
+    const QFileInfo info(uri);
+    const qint64 sourceSize = info.size();
+    const QString cacheDir =
+        QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + u"/books"_s;
+    QDir().mkpath(cacheDir);
+
+    const QString fingerprint =
+        uri + u"|"_s + QString::number(sourceSize) + u"|"_s
+        + info.lastModified().toString(Qt::ISODateWithMs);
+    const QString hash = QString::fromLatin1(
+        QCryptographicHash::hash(fingerprint.toUtf8(), QCryptographicHash::Sha1).toHex().left(12));
+    QString base = info.fileName();
+    if (base.isEmpty() || !base.endsWith(u".epub"_s, Qt::CaseInsensitive))
+        base = u"book.epub"_s;
+    for (QChar &ch : base) {
+        if (!ch.isLetterOrNumber() && ch != u'.' && ch != u'-' && ch != u'_')
+            ch = u'_';
+    }
+    const QString dest = cacheDir + u'/' + hash + u'-' + base;
+    if (QFileInfo::exists(dest) && sourceSize > 0 && QFileInfo(dest).size() == sourceSize)
+        return dest;
+
+    const QString tmp = dest + u".tmp"_s;
+    bool copied = false;
+    {
+        QFile in(uri);
+        if (in.open(QIODevice::ReadOnly)) {
+            QFile out(tmp);
+            if (out.open(QIODevice::WriteOnly)) {
+                copied = true;
+                char buffer[64 * 1024];
+                while (copied) {
+                    const qint64 n = in.read(buffer, sizeof(buffer));
+                    if (n < 0 || out.write(buffer, n) != n) {
+                        copied = false;
+                    } else if (n == 0) {
+                        break;
+                    }
+                }
+                out.close();
+            }
+            in.close();
+        }
+    }
+    if (!copied)
+        copied = copyContentUriViaResolver(uri, tmp);
+    if (!copied) {
+        QFile::remove(tmp);
+        return {};
+    }
+    QFile::remove(dest);
+    if (!QFile::rename(tmp, dest)) {
+        QFile::remove(tmp);
+        return {};
+    }
+
+    // Keep only the three most recently copied books so the cache cannot
+    // grow without bound on the phone.
+    const QFileInfoList copies = QDir(cacheDir)
+                                     .entryInfoList({u"*.epub"_s}, QDir::Files, QDir::Time)
+                                     .mid(0, 3);
+    for (const QFileInfo &stale : QDir(cacheDir).entryInfoList({u"*.epub"_s}, QDir::Files))
+        if (!copies.contains(stale))
+            QFile::remove(stale.filePath());
+    return dest;
+}
+#endif
 
 // "a/./b/../c" -> "a/c"; leading "/" stripped. Empty result for "."/""
 QString cleanRelPath(const QString &p)
@@ -1531,7 +1711,10 @@ QHttpServerResponse EpubReader::servePath(const QUrl &url) const
 
 bool EpubReader::fileExists(const QString &path) const
 {
-    return QFileInfo(localPath(path)).isFile();
+    const QString local = localPath(path);
+    // content:// URIs cannot be stat'ed reliably through Qt's file engine
+    // (OEM providers); let openBook()'s worker-side copy decide.
+    return local.startsWith(u"content://"_s) || QFileInfo(local).isFile();
 }
 
 void EpubReader::setBusy(bool busy)
@@ -1558,7 +1741,7 @@ void EpubReader::parse_epub(const QString &fn)
 void EpubReader::openBook(const QString &path, int chapter)
 {
     const QString source = localPath(path);
-    if (!QFileInfo(source).isFile()) {
+    if (!source.startsWith(u"content://"_s) && !QFileInfo(source).isFile()) {
         emit errorOccurred(u"文件不存在: "_s + source);
         return;
     }
@@ -1605,7 +1788,21 @@ void EpubReader::startParse(const QString &source, const QString &opfRel, int ch
                 finishParse(book, generation, chapter);
             });
     watcher->setFuture(QtConcurrent::run([source, opfRel]() {
+#if defined(Q_OS_ANDROID)
+        // SAF-picked / VIEW-intent books arrive as content:// URIs. Copy
+        // once into app-private storage (on this worker thread) and parse
+        // the local copy, so lazy entry reads are plain file I/O instead
+        // of reopening the documents provider for every entry.
+        QString effective = source;
+        if (source.startsWith(u"content://"_s)) {
+            const QString cached = copyContentBookToCache(source);
+            if (!cached.isEmpty())
+                effective = cached;
+        }
+        return parseBookFiles(effective, {}, opfRel);
+#else
         return parseBookFiles(source, {}, opfRel);
+#endif
     }));
 #endif
 }
@@ -1706,13 +1903,16 @@ void EpubReader::loadFolder(const QString &dir, int depth)
 
 void EpubReader::applyLibrary(const QList<LibraryEntry> &entries)
 {
+    int files = 0;
     std::function<void(const QList<LibraryEntry> &, QStandardItem *)> build =
-        [&build](const QList<LibraryEntry> &list, QStandardItem *parent) {
+        [&build, &files](const QList<LibraryEntry> &list, QStandardItem *parent) {
             for (const auto &e : list) {
                 auto *item = new QStandardItem(e.name);
                 item->setData(e.path, Qt::ToolTipRole);
                 if (e.isDir)
                     build(e.children, item);
+                else
+                    ++files;
                 parent->appendRow(item);
             }
         };
@@ -1720,6 +1920,10 @@ void EpubReader::applyLibrary(const QList<LibraryEntry> &entries)
     m_epubModel->setHorizontalHeaderLabels({u"书库"_s});
     build(entries, m_epubModel->invisibleRootItem());
     m_libraryPanelHtml = buildLibraryPanelHtml();
+    if (files != m_libraryCount) {
+        m_libraryCount = files;
+        emit libraryCountChanged();
+    }
 }
 
 void EpubReader::clearAll()
@@ -1757,6 +1961,8 @@ void EpubReader::clearAll()
     m_currentChapter = 0;
     m_tocModel->clear();
     m_epubModel->clear();
+    m_libraryCount = 0;
+    emit libraryCountChanged();
     emit bookTitleChanged();
     emit bookPathChanged();
     emit chapterCountChanged();

@@ -42,7 +42,7 @@
 - 不实现完整 HTML5/CSS 布局引擎、JavaScript 或固定版式 EPUB 的交互执行环境；
 - 不解析 PDF、MOBI、AZW3；
 - 多 rendition 书籍可选择：默认第一个 `rootfile`，应用内对话框与浏览器侧边栏均可切换（见第 4、9 节）；
-- 当前打开入口要求可用的本地文件路径，不直接处理 Android `content://` 等字节型来源。
+- 桌面入口要求本地文件路径；Android 的 `content://` 来源（选择器/打开方式）先拷贝到私有缓存再按本地文件处理（见第 12 节），不引入常驻的字节型书源抽象。`file://` 形式 VIEW 意图在作用域存储下无法直读，不在支持范围。
 
 ### 关键设计决策摘要
 
@@ -365,7 +365,7 @@ CMake 依赖：`Core`、`CorePrivate`、`Quick`、`Xml`、`Network`、`HttpServe
 - `CorePrivate` 仅因公共 API 没有 ZIP reader，必须包含 `<QtCore/private/qzipreader_p.h>`；这是当前最大的 Qt 版本耦合点；
 - QML 通过 `res.qrc` 以 `qrc:/qml/...` 加载，不额外生成 QML 模块；
 - Windows/macOS 设置了 GUI/Bundle 属性；
-- Android 只在 `ANDROID` 时生成 deployment settings。本开发机虽有 Android SDK 组件，但没有可用的 Qt Android + NDK 构建环境，APK 尚未验证；
+- Android（`ANDROID` 时生成 deployment settings；包名/SDK 版本/权限/图标等由 `CMakeLists.txt` 的 `QT_ANDROID_*` 目标属性固定，不随本机 SDK 平台漂移；清单与图标在 `android/` 包模板目录，含 EPUB 的 VIEW「打开方式」过滤器；已在 Android 16 arm64 真机验证，细节见下方同节条目）：
 - iOS 尚未验证，使用前必须确认目标 Qt kit 提供 CorePrivate 头与库；
 - WebAssembly（`CMAKE_SYSTEM_NAME=Emscripten`）的适配与限制：
   - **字体**：Wasm 字体数据库只有 Qt 内置的 DejaVu Sans/Mono（本地字体 API 仅 Chromium 且需权限），中文一律渲染为方框乱码。构建时仅该目标把 `fonts/fonts.qrc`（Droid Sans Fallback，Apache-2.0，见 `fonts/DroidSansFallbackFull-NOTICE.txt`）编入资源，`main.cpp` 在该平台用 `QFontDatabase::addApplicationFont` 注册并追加到应用字体族列表；
@@ -374,7 +374,17 @@ CMake 依赖：`Core`、`CorePrivate`、`Quick`、`Xml`、`Network`、`HttpServe
   - **Asyncify**：读取 Blob 需要主线程阻塞在 JS Promise 上（JSPI 或 Asyncify 1）。常用 `wasm_multithread` kit 的 `wasm-jspi` 特性为禁用，故 `CMakeLists.txt` 对 Emscripten 目标显式加 `-s ASYNCIFY -Os` 链接选项；
   - **预览服务**：浏览器不能监听 TCP/WebSocket 端口，`QHttpServer` 在 Wasm 下根本不创建（`m_httpServer` 为空指针），不尝试 `QTcpServer::listen()`；
   - **编码**：章节与 OPF/nav/NCX 先按 XML 声明/meta charset 解码（`decodeChapterText()`）再交 DOM 解析，因为 `QDomDocument` 的字节流读取只认 UTF-8/16 且无 ICU 的 Qt 构建也没有 GB18030/Big5 转换器；GBK/Big5 用 `legacycodec_tables.h` 的生成映射表，Shift-JIS/EUC-JP/EUC-KR 尚未实现；
-  - **部署**：multithread kit 运行时在应用代码之前就需要 `SharedArrayBuffer`，静态服务必须发 COOP/COEP 头，否则停在 Loading（与本应用代码无关）；singlethread kit 无此要求。
+  - **部署**：multithread kit 运行时在应用代码之前就需要 `SharedArrayBuffer`，静态服务必须发 COOP/COEP 头，否则停在 Loading（与本应用代码无关）；singlethread kit 无此要求；
+- Android 的适配与限制：
+  - **构建（命令行）**：必须 JDK 17（本机系统 Java 为 8，Gradle 会失败）；Qt 工具链用 `ANDROID_NDK_ROOT` 定位 NDK 工具链（误传 `ANDROID_NDK` 会回退宿主机编译器，目标类型不对而在部署设置生成阶段报 “not a valid android executable target”）；还需 `QT_HOST_PATH`（桌面 kit）、`QT_ANDROID_ABIS` 与 `QT_USE_TARGET_ANDROID_BUILD_DIR=ON`。完整命令见 README；
+  - **窗口与嵌边**：`Main.qml` 对移动平台使用全屏尺寸（早期 80%×85% 在 Android 16 自由窗口下被保留，逻辑宽度只剩 ~283dp 使紧凑页脚溢出）；用 `SafeArea.margins` 给页眉/页脚让出状态栏与手势条；`main.cpp` 在 Android 固定浅色 `ColorScheme`，使 Qt 同步状态栏深色图标（应用内深色模式只改阅读页配色）与 Material 控件配色一致。系统栏主题另在 `android/res/values/styles.xml` 声明 `windowLightStatusBar`；
+  - **紧凑布局**：页脚按钮全部 `flat` 并限宽（Material 非 flat 按钮在 ToolBar 内是浅色胶囊配白色前景文字，对比度几乎不可读）；页眉深色/全屏按钮改用文字「夜间/日间」「全屏」（`☾/⛶` 在 Android 默认字体中缺字形显示方框），全屏按钮在移动端隐藏；移动端默认字号 17px；
+  - **返回键**：Android Back 以 Escape/Backspace 到达 `Page.Keys`，依层级关闭对话框→抽屉→翻页动画→隐藏工具栏，顶层才放行退出（此前直接关窗退出，抽屉开着也一样）；
+  - **文件来源（SAF）**：作用域存储下按路径扫 `/sdcard/Download` 无权限，书库改走系统选择器授权：文件夹选择取 `selectedFolder` 的 tree URI（早期误用 `currentFolder`，在 Android 上恒为初始的应用私有目录，选中 Download 也扫不到书），`QDir` 经 Qt 内容引擎枚举 tree URI 得到文档 URI；单文件与文件夹条目都经 `content://` 用；
+  - **content 拷贝缓存**：`content://` 书籍在解析工作线程一次性拷贝到 `files/books/` 私有缓存（按 URI+大小+修改时间指纹、保留最近 3 本）后按本地路径懒解压，避免每条目重开 Provider 流、并发打开卡顿与授权过期。Qt 文件引擎只认 DocumentsProvider 形式 URI，OEM 文件管理器自有 Provider（如 ColorOS `content://com.coloros.filemanager/root/...`）需回退到 JNI `ContentResolver.openInputStream` 拷贝（`copyContentUriViaResolver`）；
+  - **打开方式（VIEW）**：清单注册 `application/epub+zip` 与 `.epub` 后缀 octet-stream 两种过滤器；冷启动时 `main.cpp` 经 JNI 读取 Activity 的 VIEW intent 数据的 URI 作为初始书。QtActivity 不转发 `onNewIntent`，应用运行中再次用打开方式调起不会切换书籍（限制，未处理）；
+  - **权限**：只声明 INTERNET（Qt 模块默认仍加 `WRITE_EXTERNAL_STORAGE`，Android 10+ 为空操作），不申请存储权限，完全依赖 SAF 逐文件/整树授权；
+  - **本地预览**：与桌面相同在本机回环监听，手机浏览器可打开；状态栏点击在手机上同样有效。
 
 推荐桌面构建：
 
@@ -382,7 +392,7 @@ CMake 依赖：`Core`、`CorePrivate`、`Quick`、`Xml`、`Network`、`HttpServe
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_PREFIX_PATH=/path/to/Qt/6.12.1/gcc_64
 cmake --build build -j
-./build/appog [path/to/book.epub]
+./build/appnestread [path/to/book.epub]
 ```
 
 ## 13. 错误处理
@@ -415,10 +425,10 @@ cmake --build build -j
 ## 15. 已知限制与后续演进
 
 1. **RichText 子集**：当前 Qt `QTextDocument` 解析器没有 `<svg>`、MathML、CSS 选择器、flex/grid/float 等能力。若要扩充，应在喂给 RichText 前做翻译：语义标签降级、SVG 栅格化、有限 CSS 内联；完整保真则需 WebEngine，属于另一类产品取舍。
-2. **本地路径来源**：虚拟层当前以源文件路径反复打开 ZIP。接 `content://` 时应把 `SliceContext`/书源抽象为“路径或只读字节”，避免把大书整本塞入内存。
+2. **本地路径来源**：虚拟层以源文件路径反复打开 ZIP。Android `content://` 书籍在打开时整本拷贝到私有缓存（见第 12 节），内存复杂度有界（缓存保留最近 3 本）；若接 iOS 等其他字节型来源，同理需在打开时落地或把 `SliceContext`/书源抽象为“路径或只读字节”，避免把大书整本塞入内存。
 3. **全局内存预算**：可把成员和切片缓存改成共享预算池，避免多级缓存重复占用。
 4. **CorePrivate**：可评估 vendored ZIP reader 或自研中央目录解析，以降低 Qt 私有 API 耦合；必须处理目录条目、符号链接、UTF-8 文件名与损坏 ZIP。
-5. **移动构建**：Android 需补 NDK/SDK 与签名验证，iOS 需验证 CorePrivate 与沙盒文件选择流程；
+5. **移动构建**：Android 构建/运行已在真机验证，但 Release 签名 APK/AAB 与多 ABI（当前仅 arm64-v8a 构建配置）未验证；物理旋转横屏未通过 adb 触发（ColorOS 忽略 `user_rotation`），横屏走与字号变化相同的 resize→重分页路径（已实测）；iOS 仍需验证 CorePrivate 与沙盒文件选择流程；
 6. **Wasm 遗留**：文件夹选择对话框在 Wasm 上无目录选择实现（书库仅能靠单文件打开）；章节切片主线程同步执行，大书可能有可见卡顿；Shift-JIS/EUC-JP/EUC-KR 编码章节尚未解码（日文/韩文 EPUB 多为 UTF-8 时不受影响）；全屏按钮图标字形（⛶）在内置字体中缺失，仅桌面系统字体下正常。
 7. **预取**：可只预取相邻章节的页列表或图片，不应预解压整书。
 8. **HTTP 鉴权**：本地预览如需暴露到可信局域网，必须加令牌并重新评估监听地址；默认保持本机回环。
@@ -462,9 +472,18 @@ WebAssembly（Qt 6.12.1 `wasm_multithread` kit，headless Chrome 实测，静态
 - 无 COOP/COEP 头时应用在自身代码运行前即因 `SharedArrayBuffer` 不可用停在 Loading（kit 级要求，已在 README 注明）；
 - 桌面 Debug 构建与离屏运行无回归，桌面本地预览服务仍正常（Wasm 下不构造 `QHttpServer`）。
 
+Android（Qt 6.12.1 `android_arm64_v8a` kit + NDK 29 + JDK 17，PHK110/Android 16 真机，arm64）：
+
+- 命令行从零配置构建成功（过程中定位到 `ANDROID_NDK_ROOT`、`QT_HOST_PATH`、`QT_ANDROID_ABIS`、`QT_USE_TARGET_ANDROID_BUILD_DIR` 与 JDK 17 五个易错点，见第 12 节）；旧包名 `org.qtproject.example.appnestread` 由 `com.nestwhile.nestread` 取代（数据不迁移）；
+- 修复前复现：窗口 990×2355 非全屏、页脚按钮溢出（A+ 在屏外、‹/› 文字白底浅胶囊上不可见）、深色切换键方框、返回键关抽屉时直接退出、书库恒空（默认扫应用私有 Download + 文件夹选择误用 `currentFolder`）；
+- 修复后：全屏启动且状态栏深色图标可读；选 Download 文件夹（tree URI）扫出全部 30 余本真实书籍；点书经拷贝缓存打开（`files/books/` 可见缓存文件、`lastBook` 为缓存路径，重启自动恢复）；文件选择器单文件打开正常；
+- 文件管理器中选中 GBK 测试书经「打开方式」冷启动 NestRead 并正确显示（ColorOS Provider URI 走 JNI 拷贝兜底；adb shell 无权授予该 URI，故以文件管理器真实流程验证）；
+- 点按边缘翻页、中央点按隐藏/呼出工具栏、A−/A+ 改字号并重分页保持位置、夜间模式切换均正常；返回键先关抽屉、再次按退出；
+- 未覆盖：物理旋转横屏（adb 无法触发，ColorOS 忽略 `user_rotation`）、Release 签名包、多 ABI 构建。
+
 ## 附录：对 QML 的接口
 
-属性：`tocModel`、`epubModel`、`bookTitle`、`bookPath`、`currentChapter`、`chapterCount`、`busy`、`serverUrl`、`baseUrl`。
+属性：`tocModel`、`epubModel`、`bookTitle`、`bookPath`、`currentChapter`、`chapterCount`、`busy`、`serverUrl`、`baseUrl`、`libraryCount`。
 
 主要槽：`openBook(path, chapter)`、`openRendition(index)`、`parse_epub(path)`、`loadFolder(dir, depth)`、`loadPageByToc(link)`、`loadPageByLink(link)`、`loadPageByIndex(index)`、`forward()`、`backward()`、`setViewportMetrics(w, h, fontPx)`、`clearAll()`、`aboutInfo()`。属性另有 `renditionTitles`、`currentRendition`。
 

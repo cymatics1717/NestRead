@@ -21,10 +21,37 @@
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_PREFIX_PATH=/path/to/Qt/6.12.1/gcc_64
 cmake --build build -j
-./build/appog [path/to/book.epub]   # 命令行可直接打开一本书
+./build/appnestread [path/to/book.epub]   # 命令行可直接打开一本书
 ```
 
-Android 构建使用 Qt for Android 工具链配置 CMake 即可（`CMakeLists.txt` 已生成 deployment settings），尚未在真实设备验证；详见技术设计文档的平台说明。
+### Android 构建
+
+要求 Qt 的 Android kit（如 `android_arm64_v8a`）、Android SDK、NDK 与 **JDK 17**（系统默认的 Java 8 会让 Gradle 构建失败；Qt Creator kit 会自动选对 JDK，命令行构建需自己指向）。
+
+```bash
+export JAVA_HOME=/path/to/jdk-17        # 必须是 17
+export ANDROID_SDK_ROOT=~/Android/Sdk
+export ANDROID_NDK_ROOT=$ANDROID_SDK_ROOT/ndk/29.0.13846066   # 以本机实际 NDK 版本为准
+
+cmake -S . -B build/Android -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+      -DCMAKE_TOOLCHAIN_FILE=$HOME/Qt/6.12.1/android_arm64_v8a/lib/cmake/Qt6/qt.toolchain.cmake \
+      -DQT_HOST_PATH=$HOME/Qt/6.12.1/gcc_64 \
+      -DQT_ANDROID_ABIS=arm64-v8a \
+      -DQT_USE_TARGET_ANDROID_BUILD_DIR=ON \
+      -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 \
+      -DANDROID_NDK_ROOT=$ANDROID_NDK_ROOT \
+      -DCMAKE_PREFIX_PATH=$HOME/Qt/6.12.1/android_arm64_v8a
+cmake --build build/Android -j
+adb install -r build/Android/android-build-appnestread/build/outputs/apk/debug/android-build-appnestread-debug.apk
+```
+
+注意事项：
+
+- Qt 工具链靠 **`ANDROID_NDK_ROOT`** 定位 NDK（传 `ANDROID_NDK` 无效，会回退到宿主机编译器并报 “not a valid android executable target”）；宿主工具可用 Qt 自带 CMake（`~/Qt/Tools/CMake/bin/cmake`）或系统 CMake，`QT_HOST_PATH` 指向桌面 kit；
+- 包名固定为 `com.nestwhile.nestread`，`minSdk/targetSdk` 固定 28/36（`CMakeLists.txt` 属性），不随本机装了哪个平台版本漂移；版本号取项目版本（`0.2.0` → versionCode 200）；
+- **不需要任何存储权限**：书库文件夹与单文件都经系统选择器（SAF）授权，`content://` 书籍在后台一次性拷贝到应用私有 `files/books/` 缓存（保留最近 3 本）后按本地文件阅读；文件管理器中选中 `.epub` 可用「打开方式」调起本应用（同时匹配 `application/epub+zip` 与 `.epub` 后缀的 octet-stream）；
+- Release 签名未在仓库内配置（本地发布时用 `QT_ANDROID_SIGN_APK`、`QT_ANDROID_KEYSTORE_PATH`、`QT_ANDROID_KEY_ALIAS` 等目标属性设置，见 Qt 文档）；
+- 已在真实设备（Android 16、arm64）验证：全屏启动、选文件夹扫出 Download 全部书籍、单文件打开、打开方式、点按翻页/呼出工具栏、字号调节、深色模式、返回键分层关闭；详见技术设计文档的平台说明与验证记录。
 
 ### WebAssembly 构建
 

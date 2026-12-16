@@ -29,6 +29,9 @@ class EpubReader : public QObject
     Q_PROPERTY(QString baseUrl READ baseUrl NOTIFY baseUrlChanged)
     Q_PROPERTY(QStringList renditionTitles READ renditionTitles NOTIFY renditionsChanged)
     Q_PROPERTY(int currentRendition READ currentRendition NOTIFY currentRenditionChanged)
+    // Number of EPUB files in the library model (for the empty-state hint;
+    // QML cannot call rowCount() on QStandardItemModel).
+    Q_PROPERTY(int libraryCount READ libraryCount NOTIFY libraryCountChanged)
 
 public:
     explicit EpubReader(QObject *parent = nullptr);
@@ -45,6 +48,7 @@ public:
     QString baseUrl() const { return m_baseUrl; }
     QStringList renditionTitles() const { return m_renditionTitles; }
     int currentRendition() const { return m_currentRendition; }
+    int libraryCount() const { return m_libraryCount; }
     QString title() const { return m_title; }
 
     // True when `path` (file:// URL or plain path) is an existing file.
@@ -126,6 +130,7 @@ signals:
     void baseUrlChanged();
     void renditionsChanged();
     void currentRenditionChanged();
+    void libraryCountChanged();
 
 private:
     void initServer();
@@ -185,6 +190,7 @@ private:
     quint64 m_appliedBooks = 0; // bumped only when a book is fully applied (browser refresh token)
     // Current chapter retained for (re-)pagination when viewport metrics change.
     QString m_currentChapterRel;
+    int m_libraryCount = 0;
     QByteArray m_currentChapterHtml;
     int m_pageW = 0;
     int m_pageH = 0;

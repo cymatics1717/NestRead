@@ -6,9 +6,16 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QQmlApplicationEngine>
+#include <QStyleHints>
 #include <QQmlContext>
 #include <QQmlNetworkAccessManagerFactory>
 #include <QTimer>
+
+#if defined(Q_OS_ANDROID)
+#include <QJniObject>
+#include <qcoreapplication_platform.h>
+#include <qnativeinterface.h>
+#endif
 
 #include "epubreader.hpp"
 
@@ -118,6 +125,16 @@ int main(int argc, char *argv[])
 
     QGuiApplication app(argc, argv);
 
+#if defined(Q_OS_ANDROID)
+    // Keep the Material controls and the system-bar icon appearance in the
+    // light scheme the QML palette assumes (the in-app dark mode only
+    // restyles the reading page, not the system bars). Setting the color
+    // scheme also makes Qt apply the light-status-bar appearance hint, so
+    // the status icons stay readable on the light strip above the header.
+    if (auto *hints = QGuiApplication::styleHints())
+        hints->setColorScheme(Qt::ColorScheme::Light);
+#endif
+
 #if defined(Q_OS_WASM)
     // Qt for WebAssembly exposes no system fonts to FreeType: the font
     // database contains only the bundled DejaVu faces (no CJK glyphs), so
@@ -152,10 +169,37 @@ int main(int argc, char *argv[])
     QQmlApplicationEngine engine;
     engine.setNetworkAccessManagerFactory(new EpubNetworkFactory(&reader));
     engine.rootContext()->setContextProperty(QStringLiteral("backEnd"), &reader);
-    // Optional book passed on the command line: `appog path/to/book.epub`
-    engine.rootContext()->setContextProperty(
-        QStringLiteral("initialBookPath"),
-        argc > 1 ? QString::fromLocal8Bit(argv[1]) : QString());
+    // Optional book passed on the command line: `appog path/to/book.epub`.
+    // On Android the app is also registered for VIEW intents on EPUB files
+    // (see android/AndroidManifest.xml); the activity's intent data is a
+    // content:// URI for the picked document. QtActivity does not forward
+    // onNewIntent to native code, so a VIEW intent delivered while the app
+    // is already running is not picked up here -- cold starts are.
+    QString initialBookPath = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QString();
+#if defined(Q_OS_ANDROID)
+    {
+        const QJniObject activity = QNativeInterface::QAndroidApplication::context();
+        const QJniObject intent =
+            activity.callObjectMethod("getIntent", "()Landroid/content/Intent;");
+        if (intent.isValid()) {
+            const QString action =
+                intent.callObjectMethod("getAction", "()Ljava/lang/String;").toString();
+            if (action == QStringLiteral("android.intent.action.VIEW")) {
+                const QJniObject data =
+                    intent.callObjectMethod("getData", "()Landroid/net/Uri;");
+                if (data.isValid()) {
+                    const QString uri =
+                        data.callObjectMethod("toString", "()Ljava/lang/String;").toString();
+                    if (!uri.isEmpty()) {
+                        qInfo() << "opened from VIEW intent:" << uri;
+                        initialBookPath = uri;
+                    }
+                }
+            }
+        }
+    }
+#endif
+    engine.rootContext()->setContextProperty(QStringLiteral("initialBookPath"), initialBookPath);
 
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app,
                      []() { QCoreApplication::exit(-1); }, Qt::QueuedConnection);

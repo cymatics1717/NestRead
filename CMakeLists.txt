@@ -46,6 +46,30 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
 endif()
 
 if(ANDROID)
+    # Pin the deployment so CLI builds (see README) are reproducible and do
+    # not drift with whatever SDK platforms happen to be installed: the
+    # machine this was verified on has android-37 installed, which would
+    # otherwise silently become compile/target SDK 37.
+    math(EXPR NESTREAD_ANDROID_VERSION_CODE
+         "${PROJECT_VERSION_MAJOR} * 10000 + ${PROJECT_VERSION_MINOR} * 100 + ${PROJECT_VERSION_PATCH}")
+    set_target_properties(appnestread PROPERTIES
+        QT_ANDROID_PACKAGE_NAME "com.nestwhile.nestread"
+        QT_ANDROID_APP_NAME "NestRead"
+        QT_ANDROID_APP_ICON "@mipmap/ic_launcher"
+        QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/android"
+        QT_ANDROID_MIN_SDK_VERSION 28
+        QT_ANDROID_COMPILE_SDK_VERSION 36
+        QT_ANDROID_TARGET_SDK_VERSION 36
+        QT_ANDROID_SDK_BUILD_TOOLS_REVISION "36.0.0"
+        QT_ANDROID_VERSION_CODE ${NESTREAD_ANDROID_VERSION_CODE}
+        QT_ANDROID_VERSION_NAME "${PROJECT_VERSION}"
+        # Books are opened through the system picker (SAF grants), never by
+        # scanning shared storage directly, so no storage permission is
+        # requested from the OS. (Qt's property format is the internal
+        # "name;<permission>" entry; Qt modules still add their own
+        # default WRITE_EXTERNAL_STORAGE, which is a no-op on Android 10+.)
+        QT_ANDROID_PERMISSIONS "name\\;android.permission.INTERNET"
+    )
     qt_android_generate_deployment_settings(appnestread)
     install(TARGETS appnestread DESTINATION .)
 endif()
