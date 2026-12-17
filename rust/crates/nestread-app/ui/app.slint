@@ -30,12 +30,18 @@ export struct LibraryRow {
 // hover fill and an accent tint when selected.
 component ToolButton inherits Rectangle {
     in property <string> label;
+    // Optional leading glyph or image (menu rows use icon + text).
+    in property <string> icon;
+    in property <image> icon-image;
     in property <color> fg;
     in property <color> accent;
     in property <bool> selected: false;
     in property <length> font-size: 13px;
     in property <length> min-w: 0px;
     callback clicked();
+    // Press/release (used by the page-turn buttons for hold-to-repeat).
+    callback pressed();
+    callback released();
     horizontal-stretch: 0;
     height: 30px;
     min-width: min-w;
@@ -45,8 +51,24 @@ component ToolButton inherits Rectangle {
         : (selected ? accent.with-alpha(0.16) : transparent);
     animate background { duration: 100ms; }
     HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
+        padding-left: 6px;
+        padding-right: 6px;
+        alignment: center;
+        spacing: ((icon-image.width > 0) || icon != "") && label != "" ? 4px : 0px;
+        if icon-image.width > 0: Image {
+            width: 16px;
+            height: 16px;
+            source: icon-image;
+            colorize: selected ? accent : fg;
+            image-fit: contain;
+        }
+        if icon != "": Text {
+            text: icon;
+            color: selected ? accent : fg;
+            font-size: root.font-size;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
         Text {
             text: label;
             color: selected ? accent : fg;
@@ -56,6 +78,13 @@ component ToolButton inherits Rectangle {
         }
     }
     touch := TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                root.pressed();
+            } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                root.released();
+            }
+        }
         clicked => { root.clicked(); }
     }
 }
@@ -170,17 +199,19 @@ component TreeRow inherits Rectangle {
     }
 }
 
-// Drawer section header: title + round close button.
+// Stack page header: title + back/close button.
 component DrawerHeader inherits Rectangle {
     in property <string> title;
     in property <color> fg;
     in property <color> accent;
     in property <int> title-px;
+    // Stack pages show a back chevron; dialogs keep the close cross.
+    in property <bool> back: false;
     callback close();
     height: 44px;
     background: transparent;
     Text {
-        x: 4px;
+        x: root.back ? 44px : 4px;
         width: parent.width - 48px;
         height: parent.height;
         text: root.title;
@@ -191,10 +222,10 @@ component DrawerHeader inherits Rectangle {
         overflow: elide;
     }
     ToolButton {
-        x: parent.width - 36px;
+        x: root.back ? 4px : parent.width - 36px;
         y: (parent.height - self.height) / 2;
         width: 32px;
-        label: "✕";
+        icon-image: root.back ? @image-url("icons/chevron-left.svg") : @image-url("icons/x.svg");
         fg: root.fg;
         accent: root.accent;
         clicked => { root.close(); }
@@ -253,6 +284,9 @@ export component AppWindow inherits Window {
     callback wheel-turn(bool);
     callback key-event(string) -> bool;
     callback prev-page();
+    // Hold-to-repeat on the footer turn buttons (dir: -1 prev, +1 next).
+    callback start-page-repeat(int);
+    callback stop-page-repeat();
     callback seek-to(float);
     callback scrub-start();
     callback scrub-to(float);
@@ -294,6 +328,9 @@ export component AppWindow inherits Window {
     property <length> safe-top: self.safe-area-insets.top;
     property <length> safe-bottom: self.safe-area-insets.bottom;
     property <color> page-bg: dark ? #16181b : #f7f3ec;
+    // Canvas around the rendered page sheet: deliberately a different tone
+    // from the page paper so the reading area reads as a distinct surface.
+    property <color> canvas-bg: dark ? #0e0f11 : #e9e1d3;
     property <color> page-fg: dark ? #e6e2da : #2a2622;
     property <color> bar-bg: dark ? #1e2126 : #efe9df;
     property <color> surface: dark ? #24262b : #fbf8f3;
@@ -301,10 +338,10 @@ export component AppWindow inherits Window {
     property <color> divider: dark ? #34373d : #ddd4c6;
     property <length> header-h: is-mobile ? 44px + safe-top : 44px;
     property <length> footer-h: is-mobile ? 46px + safe-bottom : 44px;
-    property <length> drawer-w: compact ? min(self.width * 0.85, 420px) : min(self.width * 0.38, 520px);
     property <length> tree-row-h: max(compact ? 44px : 36px, toc-font-size * 1px * 1.5);
-    // Rows in the overflow menu (book/library, preview, font, about, plus
-    // fullscreen and rendition when available).
+    // Rows in the overflow menu (theme, preview, font, about, plus
+    // fullscreen and rendition when available). TOC and library live in the
+    // header.
     property <int> menu-items: 5
         + ((!compact && !is-mobile) ? 1 : 0)
         + (rendition-titles.length > 1 ? 1 : 0);
@@ -333,7 +370,7 @@ export component AppWindow inherits Window {
             // chrome never changes the reading viewport / re-paginates) -----
             Rectangle {
                 height: header-h;
-                background: chrome-visible ? bar-bg : page-bg;
+                background: chrome-visible ? bar-bg : canvas-bg;
                 if chrome-visible: WindowMoveArea {
                     HorizontalLayout {
                         padding-left: 6px;
@@ -341,23 +378,43 @@ export component AppWindow inherits Window {
                         spacing: 2px;
                         padding-top: safe-top;
                         ToolButton {
-                            label: "目录";
+                            label: "书库";
                             fg: page-fg;
                             accent: accent;
                             font-size: compact ? 14px : 13px;
-                            clicked => { root.toggle-toc(); }
+                            clicked => { root.toggle-library(); }
                         }
-                        Text {
+                        Rectangle {
                             min-width: 0px;
                             horizontal-stretch: 1;
-                            text: book-title == "" ? "NestRead" : book-title;
-                            color: page-fg;
-                            font-size: 15px;
-                            font-weight: 600;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                            overflow: elide;
-                            max-lines: 1;
+                            VerticalLayout {
+                                width: parent.width;
+                                height: parent.height;
+                                alignment: center;
+                                spacing: 0px;
+                                Text {
+                                    text: "目录";
+                                    color: page-fg;
+                                    font-size: 15px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: book-title == "" ? "NestRead" : book-title;
+                                    color: page-fg.with-alpha(0.6);
+                                    font-size: 12px;
+                                    horizontal-alignment: center;
+                                    overflow: elide;
+                                    max-lines: 1;
+                                }
+                            }
+                            TouchArea {
+                                width: parent.width;
+                                height: parent.height;
+                                mouse-cursor: pointer;
+                                clicked => { root.toggle-toc(); }
+                            }
                         }
                         Rectangle {
                             width: 20px;
@@ -369,17 +426,10 @@ export component AppWindow inherits Window {
                             }
                         }
                         ToolButton {
-                            label: dark ? "日间" : "夜间";
+                            icon-image: @image-url("icons/menu.svg");
                             fg: page-fg;
                             accent: accent;
-                            font-size: compact ? 14px : 13px;
-                            clicked => { root.toggle-dark(); }
-                        }
-                        ToolButton {
-                            label: "菜单";
-                            fg: page-fg;
-                            accent: accent;
-                            font-size: compact ? 14px : 13px;
+                            min-w: 32px;
                             clicked => { menu-pop.show(); }
                         }
                         if no-frame-desktop: ToolButton {
@@ -418,7 +468,7 @@ export component AppWindow inherits Window {
 
             // ----- Reading area -----
             page-rect := Rectangle {
-                background: page-bg;
+                background: canvas-bg;
                 clip: true;
                 Image {
                     x: page-x + page-shift;
@@ -493,7 +543,7 @@ export component AppWindow inherits Window {
             // ----- Footer (also fixed-height when hidden) -----
             Rectangle {
                 height: footer-h;
-                background: chrome-visible ? bar-bg : page-bg;
+                background: chrome-visible ? bar-bg : canvas-bg;
                 if !chrome-visible: TouchArea {
                     width: parent.width;
                     height: parent.height;
@@ -514,7 +564,8 @@ export component AppWindow inherits Window {
                         accent: accent;
                         font-size: 18px;
                         min-w: compact ? 40px : 44px;
-                        clicked => { root.prev-page(); }
+                        pressed => { root.start-page-repeat(-1); }
+                        released => { root.stop-page-repeat(); }
                     }
                     VerticalLayout {
                         horizontal-stretch: 1;
@@ -544,7 +595,8 @@ export component AppWindow inherits Window {
                         accent: accent;
                         font-size: 18px;
                         min-w: compact ? 40px : 44px;
-                        clicked => { root.next-page(); }
+                        pressed => { root.start-page-repeat(1); }
+                        released => { root.stop-page-repeat(); }
                     }
                 }
             }
@@ -566,13 +618,16 @@ export component AppWindow inherits Window {
                     padding: 8px;
                     spacing: 2px;
                     ToolButton {
-                        label: "书库";
+                        icon-image: dark ? @image-url("icons/sun.svg") : @image-url("icons/moon.svg");
+                        label: dark ? "日间模式" : "夜间模式";
+                        selected: dark;
                         fg: page-fg;
                         accent: accent;
                         horizontal-stretch: 1;
-                        clicked => { root.toggle-library(); menu-pop.close(); }
+                        clicked => { root.toggle-dark(); menu-pop.close(); }
                     }
                     ToolButton {
+                        icon-image: @image-url("icons/external-link.svg");
                         label: "浏览器预览";
                         fg: page-fg;
                         accent: accent;
@@ -580,6 +635,7 @@ export component AppWindow inherits Window {
                         clicked => { root.server-clicked(); menu-pop.close(); }
                     }
                     if !compact && !is-mobile: ToolButton {
+                        icon-image: @image-url("icons/maximize.svg");
                         label: "全屏";
                         fg: page-fg;
                         accent: accent;
@@ -587,6 +643,7 @@ export component AppWindow inherits Window {
                         clicked => { root.toggle-fullscreen(); menu-pop.close(); }
                     }
                     if rendition-titles.length > 1: ToolButton {
+                        icon-image: @image-url("icons/repeat.svg");
                         label: "选择版本…";
                         fg: page-fg;
                         accent: accent;
@@ -594,20 +651,23 @@ export component AppWindow inherits Window {
                         clicked => { root.open-renditions(); menu-pop.close(); }
                     }
                     ToolButton {
-                        label: "A− 缩小字号";
+                        icon: "A-";
+                        label: "缩小字号";
                         fg: page-fg;
                         accent: accent;
                         horizontal-stretch: 1;
                         clicked => { root.font-dec(); menu-pop.close(); }
                     }
                     ToolButton {
-                        label: "A+ 放大字号";
+                        icon: "A+";
+                        label: "放大字号";
                         fg: page-fg;
                         accent: accent;
                         horizontal-stretch: 1;
                         clicked => { root.font-inc(); menu-pop.close(); }
                     }
                     ToolButton {
+                        icon-image: @image-url("icons/info.svg");
                         label: "关于";
                         fg: page-fg;
                         accent: accent;
@@ -618,30 +678,21 @@ export component AppWindow inherits Window {
             }
         }
 
-        // ----- TOC drawer -----
+        // ----- TOC page (stack: shown in the same area as the reading view) -----
         if show-toc: Rectangle {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
-            background: #66000000;
-            TouchArea {
-                width: parent.width; height: parent.height;
-                clicked => { show-toc = false; }
-            }
-        }
-        if show-toc: Rectangle {
-            x: 0px; y: 0px;
-            width: drawer-w;
-            height: parent.height;
             background: page-bg;
-            border-width: 1px;
-            border-color: divider;
+            // Swallow pointer input so the reading page below stays inert.
+            TouchArea { width: parent.width; height: parent.height; }
             VerticalLayout {
                 padding-left: 10px;
                 padding-right: 10px;
-                padding-top: 6px;
-                padding-bottom: 10px;
+                padding-top: is-mobile ? safe-top + 6px : 6px;
+                padding-bottom: is-mobile ? safe-bottom + 10px : 10px;
                 spacing: 4px;
                 DrawerHeader {
                     title: "目录";
+                    back: true;
                     fg: page-fg;
                     accent: accent;
                     title-px: toc-font-size + 2;
@@ -667,31 +718,23 @@ export component AppWindow inherits Window {
             }
         }
 
-        // ----- Library drawer -----
+        // ----- Library page (stack: shown in the same area as the reading view) -----
         if show-library: Rectangle {
-            x: 0px; y: 0px; width: parent.width; height: parent.height;
-            background: #66000000;
-            TouchArea {
-                width: parent.width; height: parent.height;
-                clicked => { show-library = false; }
-            }
-        }
-        if show-library: Rectangle {
-            x: parent.width - drawer-w;
-            y: 0px;
-            width: drawer-w;
+            x: 0px; y: 0px;
+            width: parent.width;
             height: parent.height;
             background: page-bg;
-            border-width: 1px;
-            border-color: divider;
+            // Swallow pointer input so the reading page below stays inert.
+            TouchArea { width: parent.width; height: parent.height; }
             VerticalLayout {
                 padding-left: 10px;
                 padding-right: 10px;
-                padding-top: 6px;
-                padding-bottom: 10px;
+                padding-top: is-mobile ? safe-top + 6px : 6px;
+                padding-bottom: is-mobile ? safe-bottom + 10px : 10px;
                 spacing: 4px;
                 DrawerHeader {
                     title: library-count > 0 ? "书库 · " + library-count : "书库";
+                    back: true;
                     fg: page-fg;
                     accent: accent;
                     title-px: toc-font-size + 2;

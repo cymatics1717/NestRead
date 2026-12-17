@@ -167,6 +167,8 @@ pub struct Reader {
     dialog_open: bool,
     flip: Option<Flip>,
     last_flip_at: Option<Instant>,
+    // Hold-to-repeat on the footer page buttons (-1 prev, +1 next, 0 idle).
+    repeat_dir: i32,
     press: Option<(f32, f32)>,
     fullscreen: bool,
     // Last user interaction with the chrome; the poll timer hides the
@@ -273,6 +275,7 @@ impl Reader {
             dialog_open: false,
             flip: None,
             last_flip_at: None,
+            repeat_dir: 0,
             press: None,
             fullscreen: false,
             last_chrome_activity: Instant::now(),
@@ -396,6 +399,7 @@ impl Reader {
         if self.spines.is_empty()
             || ui.get_is_mobile()
             || self.busy
+            || self.repeat_dir != 0
             || !ui.get_chrome_visible()
             || ui.get_show_toc()
             || ui.get_show_library()
@@ -960,6 +964,15 @@ impl Reader {
         if self.rendered_bytes_key != (scale_bits, ui.get_dark()) {
             self.rendered_bytes.clear();
         }
+        // Bound the page caches: hold-to-repeat can walk a whole chapter in
+        // seconds and every cached page is a full-screen RGBA bitmap.
+        const PAGE_CACHE_MAX: usize = 12;
+        if self.rendered.len() > PAGE_CACHE_MAX {
+            self.rendered.clear();
+        }
+        if self.rendered_bytes.len() > PAGE_CACHE_MAX {
+            self.rendered_bytes.clear();
+        }
         if let Some(img) = self.rendered.get(&page_idx) {
             return Some(img.clone());
         }
@@ -1065,6 +1078,34 @@ impl Reader {
         } else if self.current_chapter + 1 < self.spines.len() {
             let n = self.current_chapter + 1;
             self.load_page_by_index(ui, n);
+        }
+    }
+
+    /// Footer turn button held down: turn one page immediately, then keep
+    /// advancing every 50 ms until released. A chapter load in flight pauses
+    /// the repeat instead of restarting the slice.
+    fn page_repeat_start(&mut self, ui: &AppWindow, dir: i32) {
+        self.repeat_dir = dir;
+        if dir > 0 {
+            self.next_page(ui);
+        } else {
+            self.prev_page(ui);
+        }
+    }
+
+    fn page_repeat_stop(&mut self) {
+        self.repeat_dir = 0;
+    }
+
+    /// Driven by a 50 ms timer while a footer turn button is held.
+    fn page_repeat_tick(&mut self, ui: &AppWindow) {
+        if self.repeat_dir == 0 || self.busy_slice {
+            return;
+        }
+        if self.repeat_dir > 0 {
+            self.next_page(ui);
+        } else {
+            self.prev_page(ui);
         }
     }
 
@@ -1520,6 +1561,9 @@ impl Reader {
         if ui.get_show_toc() {
             ui.set_show_toc(false);
         } else {
+            // Stack pages are mutually exclusive: one replaces the reading
+            // view at a time.
+            ui.set_show_library(false);
             self.expand_toc_depth2();
             self.rebuild_toc_rows(ui);
             ui.set_show_toc(true);
@@ -1531,6 +1575,7 @@ impl Reader {
         if ui.get_show_library() {
             ui.set_show_library(false);
         } else {
+            ui.set_show_toc(false);
             ui.set_show_library(true);
             self.chrome_activity(ui);
         }
@@ -2025,6 +2070,29 @@ pub fn run() {
         ui.on_next_page(move || {
             let ui = weak.unwrap();
             st.borrow_mut().next_page(&ui);
+        });
+    }
+    {
+        let repeat_timer = Rc::new(slint::Timer::default());
+        let weak = ui.as_weak();
+        let st = state.clone();
+        let timer = repeat_timer.clone();
+        ui.on_start_page_repeat(move |dir| {
+            let ui = weak.unwrap();
+            st.borrow_mut().page_repeat_start(&ui, dir);
+            let weak = ui.as_weak();
+            let st = st.clone();
+            // 50 ms per page while held (fast-forward flip).
+            timer.start(slint::TimerMode::Repeated, Duration::from_millis(50), move || {
+                let Some(ui) = weak.upgrade() else { return };
+                st.borrow_mut().page_repeat_tick(&ui);
+            });
+        });
+        let st = state.clone();
+        let timer = repeat_timer;
+        ui.on_stop_page_repeat(move || {
+            timer.stop();
+            st.borrow_mut().page_repeat_stop();
         });
     }
     {
