@@ -1,6 +1,6 @@
 [简体中文](TECH_DESIGN.md) | **English**
 
-# og — EPUB Reader Shared Technical Design
+# NestRead — EPUB Reader Shared Technical Design
 
 Version: 0.3.0 (dual implementation: `qt/` C++/Qt and `rust/` Rust + Slint)
 Scope: behaviour spec, data model and acceptance baseline shared by both implementations; mechanics live in the subproject documents.
@@ -22,7 +22,7 @@ Scope: behaviour spec, data model and acceptance baseline shared by both impleme
 
 ## 1. Background and Goals
 
-`og` (NestRead) is a lightweight EPUB reader with the same UI and behaviour on desktop and mobile, implemented twice (`qt/` and `rust/`) against this shared spec:
+NestRead is a lightweight EPUB reader with the same UI and behaviour on desktop and mobile, implemented twice (`qt/` and `rust/`) against this shared spec:
 
 Goals: EPUB 2.0/3.0 body, TOC and internal links; no browser engine (native rich-text/layout rendering); no whole-chapter GPU textures (pagination, one screen at a time); no on-disk extraction (no cache-directory permissions on first open or mobile); parsing/measuring/scanning off the UI thread (except Wasm, where it runs inline); desktop keyboard/wheel (and drag-and-drop on Qt), large touch targets on narrow screens; a loopback-only HTTP preview service with identical endpoints and injected UI in both implementations.
 
@@ -116,7 +116,7 @@ Loopback-only on an ephemeral port (disabled on WebAssembly); the port survives 
 
 ## 10. Settings and Persistence (Behavioural Spec)
 
-Same keys in both implementations (storage differs: Qt `QSettings` category `reader`; Rust JSON — see `rust/TECH_DESIGN.md`): `lastBook`, `lastFolder`, `positions` (path → chapter, ≤100 books, written on chapter change only), `fontSize` (14–32, defaults 20 desktop / 17 mobile, step 2), `dark`, `renditionChoices` (path → rendition index, ≤100; absence prompts the picker for multi-rendition books). Startup order: CLI/open-with initial book > existing last book; library folder restored, with a desktop Downloads scan fallback (mobile never auto-scans).
+Mostly the same keys in both implementations (storage differs: Qt `QSettings` category `reader`; Rust JSON — see `rust/TECH_DESIGN.md`): `lastBook`, `lastFolder`, `positions` (path → chapter, ≤100 books), `pages` (path → page inside the chapter, Rust only, written together with `positions`, ≤100 books), `fontSize` (14–32, defaults 20 desktop / 17 mobile, step 2), `dark`, `renditionChoices` (path → rendition index, ≤100; absence prompts the picker for multi-rendition books). Startup order: CLI/open-with initial book > existing last book; library folder restored, with a desktop Downloads scan fallback (mobile never auto-scans). The Rust build also restores the saved page, applied after pagination and clamped to the actual page count.
 
 ## 11. Acceptance Baseline (Shared)
 

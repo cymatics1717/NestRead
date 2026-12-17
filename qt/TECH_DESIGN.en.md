@@ -1,6 +1,6 @@
 [简体中文](TECH_DESIGN.md) | **English**
 
-# og — EPUB Reader Technical Design
+# NestRead — EPUB Reader Technical Design
 
 Version: 0.2.0
 Applicable code: `main.cpp`, `epubreader.hpp/.cpp`, `qml/*.qml`, `CMakeLists.txt`
@@ -31,7 +31,7 @@ Development/verification environment: Qt 6.12.1, Linux x86_64; minimum declared 
 
 ## 1. Background and Goals
 
-`og` is a lightweight EPUB reader based on Qt Quick, with one codebase targeting desktop and mobile.
+NestRead is a lightweight EPUB reader based on Qt Quick, with one codebase targeting desktop and mobile.
 
 Design goals:
 

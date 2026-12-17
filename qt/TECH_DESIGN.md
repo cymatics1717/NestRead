@@ -1,6 +1,6 @@
 **简体中文** | [English](TECH_DESIGN.en.md)
 
-# og — EPUB 阅读器技术设计
+# NestRead — EPUB 阅读器技术设计
 
 版本：0.2.0  
 适用代码：`main.cpp`、`epubreader.hpp/.cpp`、`qml/*.qml`、`CMakeLists.txt`  
@@ -31,7 +31,7 @@
 
 ## 1. 背景与目标
 
-`og` 是基于 Qt Quick 的轻量 EPUB 阅读器，同一套代码面向桌面与移动端。
+NestRead 是基于 Qt Quick 的轻量 EPUB 阅读器，同一套代码面向桌面与移动端。
 
 设计目标：
 

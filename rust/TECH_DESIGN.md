@@ -1,6 +1,6 @@
 **简体中文** | [English](TECH_DESIGN.en.md)
 
-# og — Rust 实现技术设计（Rust + Slint）
+# NestRead — Rust 实现技术设计（Rust + Slint）
 
 版本：0.3.0
 适用代码：`rust/Cargo.toml`、`crates/nestread-core/`、`crates/nestread-app/`
@@ -93,7 +93,7 @@
 
 ## 3. 核心数据模型
 
-与共享设计第 3 节一致，要点：`ParsedBook{title, version, toc_rel_dir, spines, html_paths, toc, renditions, rendition_index}`；`BookSource::Path(PathBuf) | Bytes(Arc<Vec<u8>>)` 统一桌面路径、Wasm Blob 字节与（未来的）Android 内容流——Qt 版三套来源分支在此收敛为一个枚举。
+与共享设计第 3 节一致，要点：`ParsedBook{title, version, toc_rel_dir, spines, html_paths, toc, renditions, rendition_index}`；`BookSource::Path(PathBuf) | Bytes(Arc<Vec<u8>>)` 统一桌面路径、Wasm Blob 字节与 Android 内容流——Qt 版三套来源分支在此收敛为一个枚举。
 
 分页产物（`layout::SliceResult`）：`pages: Vec<PageLayout>`（每页 `items: Vec<DrawItem>` + `links: Vec<LinkRect>` + 页逻辑尺寸）与 `anchors: HashMap<fragment, page_idx>`（0 起、首次放置胜出）。`DrawItem` 三种：`TextLine`（片段文本+样式+盒宽+对齐，渲染时按同引擎重塑行）、`Image`（来源为条目或内存字节 + 目标尺寸）、`Rect`（表格边框/底纹/分隔线）。链接矩形为逻辑坐标（页内像素），供 UI 点击命中与悬停提示。
 
@@ -177,14 +177,14 @@ Linux 桌面启用客户端装饰（`no-frame` + `WindowMoveArea` 拖动 + 自�
 
 ## 11. 设置与持久化
 
-JSON 文件（`dirs::config_dir()/nestread/settings.json`；无配置目录时回退 `.config/nestread/settings.json`），字段与语义见共享设计第 10 节；`positions`/`renditionChoices` 超 100 本时删最旧一项（BTreeMap 序近似旧版 `keys[0]`）。写入时机：章节变化才记位置与 `lastBook`（不记页内位置）；字号/深色即时写；文件夹选择写 `lastFolder`。文件不存在时字号默认取平台值（桌面 20、移动 17）。
+JSON 文件（桌面等平台为 `dirs::config_dir()/nestread/settings.json`，无配置目录时回退 `.config/nestread/settings.json`；Android 为应用私有目录 `files/settings.json`），字段与语义见共享设计第 10 节；`positions`/`pages`/`renditionChoices` 超 100 本时删最旧一项（BTreeMap 序近似旧版 `keys[0]`）。写入时机：`remember_position` 同时记录章节与页码并更新 `lastBook`，翻页/分页完成时节流（1 s）写盘、切换章节立即写；字号/深色即时写；文件夹选择写 `lastFolder`。恢复在分页完成后应用，页码按实际页数钳制。文件不存在时字号默认取平台值（桌面 20、移动 17）。
 
 ## 12. 构建与平台
 
 | 平台 | 状态 | 备注 |
 |---|---|---|
 | Linux/macOS/Windows 桌面 | ✅ 构建并实测运行 | winit + femtovg；系统字体经 fontdb（CJK 回退同理） |
-| Android arm64 | ✅ 真机验证（PHK110 / Android 16） | 清单在 `rust/android/`（活动为 `BookPickerActivity`，继承 NativeActivity 并承接选择器结果）；VIEW 冷启动与「打开文件…」均经 JNI + ContentResolver 读入内存字节打开（`read_view_intent_book` / `pick_file_android`，`android_main` 在窗口创建前执行意图读取并存活动全局引用）；「选择文件夹…」经 `ACTION_OPEN_DOCUMENT_TREE` 后以 DocumentsContract 树扫描填充书库，点书经拷贝缓存（`files/books/`，保留最近 3 本）打开；安全区走后端真实 insets；JDK17+javac 供 Slint Android 构建脚本；`.so` 另含 `std::__ndk1::__hash_memory` 兼容垫片（NDK 27/29 的 libc++_shared 已不再导出该符号，见 `lib.rs`）；选择器在工作线程运行并轮询静态结果字段 |
+| Android arm64 | ✅ 真机验证（PHK110 / Android 16） | 清单在 `rust/android/`（活动为 `BookPickerActivity`，继承 NativeActivity 并承接选择器结果）；VIEW 冷启动经 JNI + ContentResolver 读入内存字节打开（`read_view_intent_book`，`android_main` 在窗口创建前执行意图读取并存活动全局引用）；「打开文件…」返回带持久化读授权的 SAF URI，经拷贝缓存后按路径打开（`pick_file_android`）；「选择文件夹…」经 `ACTION_OPEN_DOCUMENT_TREE` 后以 DocumentsContract 树扫描填充书库，点书经拷贝缓存（`files/books/`，保留最近 3 本）打开；安全区走后端真实 insets；JDK17+javac 供 Slint Android 构建脚本；`.so` 另含 `std::__ndk1::__hash_memory` 兼容垫片（NDK 27/29 的 libc++_shared 已不再导出该符号，见 `lib.rs`）；选择器在工作线程运行并轮询静态结果字段 |
 | WebAssembly | ⚠️ 构建、wasm-bindgen 打包、启动路径已验证 | 无 TCP 预览（自动禁用）、整本读入内存、主线程同步分页、内嵌 Droid 字体；无头环境跑不通 winit-web 事件循环（最小示例同现），真实浏览器交互待复核 |
 | iOS | ❌ 未验证 | 仅结构就绪（`with_platform_fonts` 内嵌字体分支） |
 

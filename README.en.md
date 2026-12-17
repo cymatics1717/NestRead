@@ -1,6 +1,6 @@
 [简体中文](README.md) | **English**
 
-# og — EPUB reader (dual-implementation repository)
+# NestRead — EPUB reader (dual-implementation repository)
 
 A lightweight EPUB reader with one UI and behaviour across desktop and mobile: no browser engine for body text, book contents never extracted to disk, and a built-in local browser-preview server. The repository carries **two independent implementations** against a shared behavioural spec ([root shared design](TECH_DESIGN.en.md)):
 
@@ -17,7 +17,7 @@ A lightweight EPUB reader with one UI and behaviour across desktop and mobile: n
 - **Pagination**: long chapters are pre-paginated to the real viewport; only the current screen renders; resizing/reflowing keeps position;
 - **Browser preview**: loopback server on an ephemeral port — TOC sidebar, prev/next chapter, font scaling, library panel book switching, auto-refresh when the book changes in-app;
 - **Lightweight storage**: entry index + on-demand decompression (64 MiB LRU), nothing extracted to disk, no storage permissions;
-- **Persistence**: per-book chapter, font size, theme and rendition choice remembered; declared-encoding decoding (the Rust build additionally covers Shift-JIS/EUC legacy encodings).
+- **Persistence**: per-book chapter (plus page in the Rust build), font size, theme and rendition choice remembered; declared-encoding decoding (the Rust build additionally covers Shift-JIS/EUC legacy encodings).
 
 Each subproject README documents its own usage, shortcuts and platform notes (Rust known gaps: approximated page flip, iOS unverified, desktop drag-and-drop not wired — see its README). The detailed development log is in [`docs/PROCESS.en.md`](docs/PROCESS.en.md).
 

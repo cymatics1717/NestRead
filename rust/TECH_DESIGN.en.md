@@ -1,6 +1,6 @@
 [简体中文](TECH_DESIGN.md) | **English**
 
-# og — Rust Implementation Design (Rust + Slint)
+# NestRead — Rust Implementation Design (Rust + Slint)
 
 Version: 0.3.0
 Code: `rust/Cargo.toml`, `crates/nestread-core/`, `crates/nestread-app/`
@@ -95,7 +95,7 @@ Pixels: layout DrawItems → render_page RGBA raster → slint::Image
 
 ## 3. Core Data Model
 
-As in the shared design §3. `BookSource::Path(PathBuf) | Bytes(Arc<Vec<u8>>)` unifies desktop paths, Wasm blobs and future Android content streams (the Qt version needed three separate source paths).
+As in the shared design §3. `BookSource::Path(PathBuf) | Bytes(Arc<Vec<u8>>)` unifies desktop paths, Wasm blobs and Android content streams (the Qt version needed three separate source paths).
 
 Pagination output (`layout::SliceResult`): `pages: Vec<PageLayout>` — each page carries `items: Vec<DrawItem>`, `links: Vec<LinkRect>` and its logical size — plus `anchors: fragment → 0-based page` (first placement wins). `DrawItem` is `TextLine` (fragment texts/styles + box width + alignment; re-shaped at render time by the same engine), `Image` (entry or in-memory bytes + target size), or `Rect` (table borders/shading, rules). Link rects are logical page coordinates for hit-testing and hover.
 
@@ -179,14 +179,14 @@ Native file/folder pickers run synchronously on a dedicated worker thread (resul
 
 ## 11. Settings and Persistence
 
-JSON at `dirs::config_dir()/nestread/settings.json` (fallback `.config/nestread/settings.json`), same keys and semantics as the shared design §10; `positions`/`renditionChoices` evict the oldest key past 100 entries. Writes: chapter changes only for positions (+`lastBook`), font/dark immediately, folder choice for `lastFolder`. A missing file defaults the font size per platform (20 desktop / 17 mobile).
+JSON at `dirs::config_dir()/nestread/settings.json` on desktop-class platforms (fallback `.config/nestread/settings.json`), `files/settings.json` in the app-private directory on Android; same keys and semantics as the shared design §10; `positions`/`pages`/`renditionChoices` evict the oldest key past 100 entries. Writes: `remember_position` stores chapter + page and updates `lastBook` (throttled to 1 s on page turns, immediate on chapter changes), font/dark immediately, folder choice for `lastFolder`. The saved page is restored after pagination and clamped to the actual page count. A missing file defaults the font size per platform (20 desktop / 17 mobile).
 
 ## 12. Builds and Platforms
 
 | Platform | Status | Notes |
 |---|---|---|
 | Linux/macOS/Windows desktop | ✅ built and run-verified | winit + femtovg; system fonts via fontdb (CJK fallback likewise) |
-| Android arm64 | ✅ verified on a real device (PHK110 / Android 16) | Manifest in `rust/android/` (activity is `BookPickerActivity`, a NativeActivity subclass that captures picker results); VIEW cold-start and the document picker read books into memory via JNI + ContentResolver (`read_view_intent_book` / `pick_file_android`, run from `android_main`/worker threads); the folder picker uses `ACTION_OPEN_DOCUMENT_TREE` plus a DocumentsContract tree scan, and tapping a library entry copies the book into the private `files/books/` cache (3 kept) before opening; safe-area uses the backend's real window insets; the Slint Android build script needs JDK 17 `javac`; the `.so` also carries a compatibility shim for `std::__ndk1::__hash_memory` (no longer exported by NDK 27/29 libc++_shared — see `lib.rs`); pickers run on worker threads polling static result fields |
+| Android arm64 | ✅ verified on a real device (PHK110 / Android 16) | Manifest in `rust/android/` (activity is `BookPickerActivity`, a NativeActivity subclass that captures picker results); VIEW cold starts read the book into memory via JNI + ContentResolver (`read_view_intent_book`, run from `android_main` before the window exists); the file picker returns a SAF URI with persisted read permission, opened by path after a copy into the private cache (`pick_file_android`); the folder picker uses `ACTION_OPEN_DOCUMENT_TREE` plus a DocumentsContract tree scan, and tapping a library entry copies the book into the private `files/books/` cache (3 kept) before opening; safe-area uses the backend's real window insets; the Slint Android build script needs JDK 17 `javac`; the `.so` also carries a compatibility shim for `std::__ndk1::__hash_memory` (no longer exported by NDK 27/29 libc++_shared — see `lib.rs`); pickers run on worker threads polling static result fields |
 | WebAssembly | ⚠️ build, wasm-bindgen packaging and startup path verified | No TCP preview (auto-disabled), whole-book in-memory reads, main-thread pagination, bundled Droid font; headless environments cannot run the winit-web loop (a 10-line minimal example stays blank too), so in-browser interaction still needs a real-browser pass |
 | iOS | ❌ unverified | Structure only (embedded-font branch in `with_platform_fonts`) |
 

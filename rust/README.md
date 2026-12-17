@@ -1,6 +1,6 @@
 **简体中文** | [English](README.en.md)
 
-# og — EPUB 阅读器（Rust + Slint 版，`rust/` 子项目）
+# NestRead — EPUB 阅读器（Rust + Slint 版，`rust/` 子项目）
 
 一个基于 Rust + Slint 的轻量 EPUB 阅读器：同一套界面适配桌面与移动端，正文由自研排版分页器渲染（不依赖浏览器内核），书籍内容不解压落盘，并自带可在浏览器中继续阅读的本地预览服务。本文件是双子项目仓库中 **Rust 实现**（`rust/`）的说明，可独立编译；C++/Qt 实现见 [`../qt/README.md`](../qt/README.md)，统一构建见根目录 [`README.md`](../README.md)，共享行为规格见 [`../TECH_DESIGN.md`](../TECH_DESIGN.md)。
 
@@ -132,7 +132,7 @@ Wasm 注意事项：浏览器页面不能监听 TCP 端口，本地 HTTP 预览�
 
 ## 已知差距（相对旧 Qt 版）
 
-- 翻页动画为铰链收缩+阴影的近似（保留 500ms 与立即切换语义），非真 3D 翻叶；桌面拖放打开未接入（winit drop 事件未接线），可用对话框/命令行替代；
+- 翻页动画为铰链收缩+阴影的近似（300ms，可打断），非真 3D 翻叶；桌面拖放打开未接入（winit drop 事件未接线），可用对话框/命令行替代；
 - Android：选择器均已接通（SAF 文件/文件夹、VIEW 冷启动）；Release 签名未配置，运行中二次 VIEW（`onNewIntent`）未处理；
 - iOS：仅结构就绪（lib/入口齐备），未在本机验证构建；
 - WebAssembly：文件夹选择不可用（仅单文件）；分页主线程同步；

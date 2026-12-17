@@ -1,10 +1,8 @@
 **简体中文** | [English](README.en.md)
 
-# og — EPUB 阅读器
+# NestRead — EPUB 阅读器
 
 本文件是双子项目仓库中 **C++/Qt 实现**（`qt/`）的说明，可独立编译；Rust 实现见 [`../rust/README.md`](../rust/README.md)，统一构建见根目录 [`README.md`](../README.md)。共享设计见 [`../TECH_DESIGN.md`](../TECH_DESIGN.md)。
-
-
 
 一个基于 Qt 6 Quick 的轻量 EPUB 阅读器：同一套界面适配桌面与移动端，正文不依赖浏览器内核，书籍内容不解压落盘，并自带可在浏览器中继续阅读的本地预览服务。
 
@@ -97,7 +95,7 @@ adb install -r build/Android/android-build-appnestread/build/outputs/apk/debug/a
 | `qml/Main.qml` | 窗口与页面栈 |
 | `qml/EPage.qml` | 阅读界面：正文、3D 翻页、目录/书库抽屉、对话框与设置 |
 | `qml/ETreeView.qml` | 目录/书库树列表 |
-| `docs/browser-preview.png` | 浏览器预览截图 |
+| `../docs/browser-preview.png` | 浏览器预览截图 |
 | [`TECH_DESIGN.md`](TECH_DESIGN.md) | 完整技术设计：架构、数据流、关键取舍与验证记录 |
 | [`CHANGES.md`](../CHANGES.md) | 版本变更与关于页面内容 |
 

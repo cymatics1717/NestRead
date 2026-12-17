@@ -1,10 +1,8 @@
 [简体中文](README.md) | **English**
 
-# og — EPUB Reader
+# NestRead — EPUB Reader
 
 This file documents the **C++/Qt implementation** (`qt/`) of the dual-subproject repository; it builds independently. For the Rust implementation see [`../rust/README.md`](../rust/README.md), for unified builds see the root [`README.md`](../README.md), and for the shared design see [`../TECH_DESIGN.md`](../TECH_DESIGN.md).
-
-
 
 A lightweight EPUB reader built on Qt 6 Quick: one UI for desktop and mobile, body text rendered without a browser engine, book contents never extracted to disk, and a built-in local preview server so you can keep reading in a browser.
 
@@ -97,7 +95,7 @@ Shortcuts:
 | `qml/Main.qml` | Window and page stack |
 | `qml/EPage.qml` | Reading UI: body text, 3D paging, TOC/library drawers, dialogs and settings |
 | `qml/ETreeView.qml` | TOC/library tree list |
-| `docs/browser-preview.png` | Browser preview screenshot |
+| `../docs/browser-preview.png` | Browser preview screenshot |
 | [`TECH_DESIGN.en.md`](TECH_DESIGN.en.md) | Full technical design: architecture, data flow, key trade-offs and verification records |
 | [`CHANGES.en.md`](../CHANGES.en.md) | Version changes and About-page content |
 

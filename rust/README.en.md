@@ -1,6 +1,6 @@
 [简体中文](README.md) | **English**
 
-# og — EPUB reader (Rust + Slint, `rust/` subproject)
+# NestRead — EPUB reader (Rust + Slint, `rust/` subproject)
 
 A lightweight EPUB reader in Rust + Slint: one UI for desktop and mobile, body text laid out by a custom paginator (no browser engine), book contents never extracted to disk, plus a built-in local browser-preview server. This file documents the **Rust implementation** (`rust/`) of the dual-subproject repository and builds independently; see [`../qt/README.en.md`](../qt/README.en.md) for the C++/Qt implementation, the root [`README.en.md`](../README.en.md) for unified builds, and [`../TECH_DESIGN.en.md`](../TECH_DESIGN.en.md) for the shared behavioural spec.
 
