@@ -254,6 +254,22 @@ Page {
         onTriggered: page.scrubStep()
     }
 
+    // Hold-to-repeat on the footer turn buttons: one page every 50 ms.
+    Timer {
+        id: pageRepeatTimer
+        interval: 50
+        repeat: true
+        property int dir: 0
+        onTriggered: {
+            if (backEnd.busy)
+                return; // pause while a chapter is being parsed/sliced
+            if (dir > 0)
+                page.nextPage();
+            else if (dir < 0)
+                page.previousPage();
+        }
+    }
+
     // Poll-based idle check (mirrors the Rust implementation): hiding never
     // changes the layout height because the header/footer Items keep theirs.
     Timer {
@@ -263,6 +279,7 @@ Page {
         onTriggered: {
             if (!page.mobileOs && backEnd.chapterCount > 0 && page.chromeVisible
                     && !tocDrawer.visible && !libDrawer.visible
+                    && !pageRepeatTimer.running
                     && !errorDialog.visible && !aboutDialog.visible && !renditionDialog.visible
                     && !backEnd.busy
                     && Date.now() - page.lastChromeActivity > 5000)
@@ -904,22 +921,38 @@ Page {
             RowLayout {
                 anchors.fill: parent
                 spacing: 2
-                ChromeButton {
-                    text: "目录"
-                    fgColor: page.fgColor
-                    accentColor: page.accentColor
-                    dense: page.compact
-                    onClicked: tocDrawer.open()
-                }
-                Label {
-                    text: backEnd.bookTitle || "NestRead"
-                    color: page.fgColor
-                    font.pixelSize: 15
-                    font.bold: true
-                    horizontalAlignment: Text.AlignHCenter
-                    elide: Text.ElideRight
+                Item {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
+                    implicitHeight: page.headerH
+
+                    Column {
+                        anchors.centerIn: parent
+                        width: parent.width
+                        spacing: 0
+                        Label {
+                            width: parent.width
+                            text: "目录"
+                            color: page.fgColor
+                            font.pixelSize: 15
+                            font.bold: true
+                            horizontalAlignment: Text.AlignHCenter
+                            elide: Text.ElideRight
+                        }
+                        Label {
+                            width: parent.width
+                            text: backEnd.bookTitle || "NestRead"
+                            color: page.fgColor
+                            opacity: 0.6
+                            font.pixelSize: 12
+                            horizontalAlignment: Text.AlignHCenter
+                            elide: Text.ElideRight
+                        }
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: tocDrawer.open()
+                    }
                 }
                 Item {
                     Layout.preferredWidth: 20
@@ -982,7 +1015,13 @@ Page {
                     accentColor: page.accentColor
                     dense: page.compact
                     Layout.preferredWidth: page.compact ? 40 : 44
-                    onClicked: page.previousPage()
+                    onPressed: {
+                        page.chromeActivity()
+                        pageRepeatTimer.dir = -1
+                        page.previousPage()
+                        pageRepeatTimer.start()
+                    }
+                    onPressedChanged: if (!pressed) pageRepeatTimer.stop()
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
@@ -1031,7 +1070,13 @@ Page {
                     accentColor: page.accentColor
                     dense: page.compact
                     Layout.preferredWidth: page.compact ? 40 : 44
-                    onClicked: page.nextPage()
+                    onPressed: {
+                        page.chromeActivity()
+                        pageRepeatTimer.dir = 1
+                        page.nextPage()
+                        pageRepeatTimer.start()
+                    }
+                    onPressedChanged: if (!pressed) pageRepeatTimer.stop()
                 }
             }
         }
