@@ -30,6 +30,8 @@ public class BookPickerActivity extends NativeActivity {
         i.setType("*/*");
         i.putExtra(Intent.EXTRA_MIME_TYPES,
                 new String[]{"application/epub+zip", "application/octet-stream"});
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         act.startActivityForResult(i, REQ_OPEN);
     }
 
@@ -38,6 +40,8 @@ public class BookPickerActivity extends NativeActivity {
         resultUri = null;
         resultCode = 0;
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         act.startActivityForResult(i, REQ_TREE);
     }
 
@@ -45,11 +49,23 @@ public class BookPickerActivity extends NativeActivity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_OPEN || requestCode == REQ_TREE) {
+            String uri = null;
+            if (data != null && resultCode == RESULT_OK && data.getData() != null) {
+                android.net.Uri u = data.getData();
+                uri = u.toString();
+                // Keep the grant across process restarts so the last book /
+                // library folder can be reopened on the next launch.
+                int takeFlags = data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION;
+                if (takeFlags != 0) {
+                    try {
+                        getContentResolver().takePersistableUriPermission(u, takeFlags);
+                    } catch (SecurityException e) {
+                        e.printStackTrace();
+                    }
+                }
+            }
             BookPickerActivity.resultCode = resultCode;
-            BookPickerActivity.resultUri =
-                    (data != null && resultCode == RESULT_OK && data.getData() != null)
-                            ? data.getData().toString()
-                            : null;
+            BookPickerActivity.resultUri = uri;
             BookPickerActivity.done = true;
         }
     }

@@ -8,7 +8,7 @@ A lightweight EPUB reader in Rust + Slint: one UI for desktop and mobile, body t
 
 - **EPUB reading**: EPUB 2.0 / 3.0 (NCX and nav TOCs), footnotes and internal links, images and tables; multi-rendition books can switch versions both in-app and in the browser sidebar;
 - **Custom pagination**: chapters are flattened from the DOM and packed line-by-line with cosmic-text measurement at the real viewport size; only the current screen is rendered, so hundred-page chapters stay smooth; resizing / font changes re-paginate in place;
-- **TOC and library**: drawer TOC/library in-app, sidebar and library panel in the browser; per-book chapter, font size and theme are remembered (`nestread/settings.json` in the platform config dir);
+- **TOC and library**: drawer TOC/library in-app, sidebar and library panel in the browser; per-book chapter and page, font size and theme are remembered, and the last book, reading position and library folder are restored on relaunch (`nestread/settings.json` in the platform config dir on desktop, `files/settings.json` in the app-private dir on Android);
 - **Desktop and mobile**: narrow screens switch to large touch targets, edge-tap and swipe paging, centre-tap toolbar; desktop keyboard and wheel support;
 - **Browser preview**: serves on `127.0.0.1` at an ephemeral port with TOC sidebar, prev/next chapter, font scaling and library switching; switching books in-app auto-refreshes the browser;
 - **Lightweight storage**: entry index + on-demand decompression (64 MiB LRU caches), nothing extracted to disk;
@@ -27,7 +27,7 @@ cargo build --release
 
 ## Android
 
-The Android build is verified on a real device (PHK110 / Android 16): the cdylib (exporting `android_main`) is packaged manually with aapt2/d8/apksigner — bundle it as `lib/arm64-v8a/libnestread_app.so`, dex the Slint backend's generated Java classes, and use [`android/`](android/) (package `com.nestwhile.nestread`, minSdk 28, INTERNET only, EPUB "Open with" filters). Cold start, VIEW-intent open, SAF file/folder pickers (library scan via DocumentsContract), page turns, drawers and dark mode all work on device. Needs JDK 17 (`javac` for the Slint Android backend build script) and the NDK clang as linker — see the Chinese README for the exact environment snippet.
+The Android build is verified on a real device (PHK110 / Android 16): the cdylib (exporting `android_main`) is packaged manually with aapt2/d8/apksigner — bundle it as `lib/arm64-v8a/libnestread_app.so`, dex the Slint backend's generated Java classes, and use [`android/`](android/) (package `com.nestwhile.nestread`, minSdk 28, INTERNET only, EPUB "Open with" filters). Cold start, VIEW-intent open, SAF file/folder pickers (library scan via DocumentsContract), page turns, drawers and dark mode all work on device. Picker results take a persistable URI grant, so the last book, reading position and library folder are restored on the next launch. Needs JDK 17 (`javac` for the Slint Android backend build script) and the NDK clang as linker — see the Chinese README for the exact environment snippet.
 
 
 ### Android testing

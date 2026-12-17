@@ -8,7 +8,7 @@
 
 - **EPUB 阅读**：支持 EPUB 2.0 / 3.0（NCX 与 nav 目录）、脚注与同章/跨章内部链接、图片和表格；一本书有多个 rendition（版本）时可选择，浏览器侧边栏也能切换；
 - **自研分页**：章节经 DOM 块级展平后用 cosmic-text 按真实排版逐行装页，只渲染当前一屏，单章数百页也不会卡顿或爆显存；改字号/旋转/缩放窗口自动重分页并保持位置；
-- **目录与书库**：应用内抽屉式目录/书库，浏览器内也有目录侧边栏和书库浮窗；自动记住每本书读到的章节、字号和深浅色（设置位于系统配置目录 `nestread/settings.json`）；
+- **目录与书库**：应用内抽屉式目录/书库，浏览器内也有目录侧边栏和书库浮窗；自动记住每本书读到的章节与页码、字号和深浅色，重开应用后恢复上次的书、阅读位置与书库目录（桌面设置位于系统配置目录 `nestread/settings.json`，Android 位于应用私有目录 `files/settings.json`）；
 - **桌面与移动**：窄屏自动切换为大触控按钮，边缘点击翻页、中央点击呼出工具栏、水平滑动翻页；桌面支持键盘与滚轮；
 - **浏览器预览**：应用在 `127.0.0.1` 随机端口提供本地服务，浏览器中可看目录、上下章翻页、切换字体大小、从书库直接打开另一本书；应用内切换书籍后浏览器会自动刷新；
 - **轻量存储**：EPUB 只建条目索引并按需解压（64MB LRU 缓存），不向磁盘写解压副本；
@@ -43,7 +43,7 @@ cargo build --manifest-path rust/Cargo.toml --target aarch64-linux-android -p ne
 # => rust/target/aarch64-linux-android/debug/libnestread_app.so (含 android_main 导出)
 ```
 
-注意：Android 的 SAF 文件/文件夹选择器已接通（「打开文件…」经系统文档选择器读入内存打开；「选择文件夹…」经 DocumentsContract 树扫描填充书库，点选条目经拷贝缓存打开）；VIEW 冷启动同样经 ContentResolver 读入。安全区让距走 Slint 后端的真实窗口 insets。字体：Android 上显式加载 `/system/fonts` 下的系统字体文件，并内嵌 Droid Sans Fallback 兜底（fontdb 的 `load_system_fonts` 在 Android 为空操作）。APK 打包脚本见 `android/package-apk.sh`。
+注意：Android 的 SAF 文件/文件夹选择器已接通（「打开文件…」经系统文档选择器打开；「选择文件夹…」经 DocumentsContract 树扫描填充书库，点选条目经拷贝缓存打开）；选择结果申请持久化 URI 授权，因此下次启动能恢复上次的书、阅读位置与书库目录。VIEW 冷启动同样经 ContentResolver 读入。安全区让距走 Slint 后端的真实窗口 insets。字体：Android 上显式加载 `/system/fonts` 下的系统字体文件，并内嵌 Droid Sans Fallback 兜底（fontdb 的 `load_system_fonts` 在 Android 为空操作）。APK 打包脚本见 `android/package-apk.sh`。
 
 
 ### Android 测试

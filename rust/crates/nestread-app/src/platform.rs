@@ -20,6 +20,14 @@ pub fn default_font_size() -> i32 {
 }
 
 pub fn settings_path() -> PathBuf {
+    // Android has no usable config dir for `dirs`; the app-private files
+    // directory (from the stashed activity) is the only writable, persistent
+    // location. Without this, settings fell back to ".config/..." relative
+    // to the process CWD and were lost on every launch.
+    #[cfg(target_os = "android")]
+    if let Some(files) = android_content::app_files_dir() {
+        return files.join("settings.json");
+    }
     match dirs::config_dir() {
         Some(c) => c.join("nestread").join("settings.json"),
         None => PathBuf::from(".config/nestread/settings.json"),
@@ -183,6 +191,12 @@ pub(crate) mod android_content {
 
     pub fn set_initial_book(uri: String) {
         *INITIAL_BOOK.lock().unwrap() = Some(uri);
+    }
+
+    /// The app-private files directory (`Context.getFilesDir()`), available
+    /// once `stash_activity` has run. Used for settings and the book cache.
+    pub fn app_files_dir() -> Option<PathBuf> {
+        with_activity(|env, activity| files_dir_string(env, activity)).map(PathBuf::from)
     }
 
     pub fn initial_book_from_intent() -> String {
@@ -556,10 +570,11 @@ pub(crate) mod android_content {
 
     pub fn pick_file_android() -> Option<super::PickedBook> {
         with_activity(|env, activity| {
+            // Keep the SAF URI (instead of eagerly reading bytes): it is the
+            // stable identity used to restore the last book and its reading
+            // position; `open_book` copies it into the private cache.
             let uri_str = launch_and_wait(env, activity, "launchOpenDocument")?;
-            let uri = parse_uri(env, &uri_str)?;
-            let (name, bytes) = resolver_read(env, activity, &uri)?;
-            Some(super::PickedBook::Bytes(name, bytes))
+            Some(super::PickedBook::Path(uri_str))
         })
     }
 

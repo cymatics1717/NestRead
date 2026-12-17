@@ -145,6 +145,60 @@ tick busy=true flip=false page=6/8 chapter=9/24 ...
 
 **教训**：worker panic 必须总能清掉 busy；字体匹配失败可能来自 style 而不只是 family。
 
+## 11. UI 框架再评估：能否用 GPUI 替换 Slint（2026-12-17）
+
+**问题**：把 Slint 换成 Rust + GPUI 是否可行，以及在全平台目标下还有哪些候选。
+
+**GPUI 结论**：只做桌面端技术上可行；要保住 Android / iOS / Wasm 则不行。
+
+- GPUI 是 Zed 自研的 GPU UI 框架，仅覆盖桌面（macOS/Windows/Linux，Linux 后端较新），没有移动端与 Wasm 后端；而 `nestread-app` 目前同时编到桌面、Android（`backend-android-activity-06` + JNI）与 wasm32（`wasm-bindgen` / `web-sys`）。
+- 成熟度：无稳定的 crates.io 版本（通常 git 依赖 Zed 仓库），破坏性 API 变更是常态，缺少正式文档、控件库与生态；IME、无障碍、剪贴板等细节都要自行兜底。
+- 迁移面：`nestread-core` 与 UI 无关，完全不受影响；需要改的只有 `nestread-app`：`build.rs`、`Cargo.toml`、912 行的 `ui/app.slint`，以及 `src/app.rs` 中的 Slint 用法（ModelRc/VecModel、Timer、SharedPixelBuffer 图像、StyledText markdown、Android 集成等）。
+- 若动机是性能：Slint 已走 GPU 光栅化，收益未必大；桌面端若要换，egui / iced / Dioxus 的生态比 GPUI 更稳。
+
+**全平台候选矩阵**（D 桌面 / A Android / I iOS / W Web-Wasm）：
+
+| 方案 | D | A | I | W | 成熟度 / 说明 |
+|---|---|---|---|---|---|
+| **Slint**（现状） | ✅ | ✅ | ✅ | ✅ | 原生渲染，Rust 为主、DSL 声明式；多平台是官方目标，社区小 |
+| **Makepad** | ✅ | ✅ | ✅ | ✅ | 纯 Rust + 自有 DSL，全部目标都有后端；但非常年轻，文档少，IME/无障碍等坑多 |
+| **egui / eframe** | ✅ | ⚠️ | ❌ | ✅ | 桌面与 wasm 很稳；Android 可经 winit 跑但非官方；iOS 基本没有；即时模式，中文 IME 与交互模型较弱 |
+| **Dioxus（Blitz 渲染）** | ✅ | ⚠️ | ⚠️ | ✅ | 类 HTML/CSS；移动端仍属实验性，API 变动大 |
+| **Tauri 2** | ✅ | ✅ | ✅ | — | WebView 方案：桌面/移动都支持，但“Web”本身就是网页，不存在统一的 Wasm 构建；UI 是 HTML/JS |
+| **Qt/QML**（仓库内已有 `qt/`，或 CXX-Qt） | ✅ | ✅ | ✅ | ✅ | 最成熟，已被本项目实测；但 UI 是 QML，工具链为 C++/CMake，需留意 Qt 许可 |
+| **Flutter + Rust 核心**（flutter_rust_bridge） | ✅ | ✅ | ✅ | ✅ | 渲染全平台成熟；但 UI 语言变为 Dart，Rust 只做核心 |
+| **iced** | ✅ | ❌ | ❌ | ⚠️ | 桌面为主，移动端没有路线 |
+| **Xilem / Masonry** | ✅ | ❌ | ❌ | ❌ | 实验阶段，仅桌面 |
+
+**要点**：
+
+- 纯 Rust + 原生渲染 + 全平台：真正的选项只有 **Slint 与 Makepad**；egui 缺 iOS，iced/Xilem 缺移动端，Dioxus 移动端仍是实验性。
+- 若接受 WebView：**Tauri 2** 覆盖桌面与移动端，但不是原生渲染，也没有统一的 Wasm 目标（与第 0 节的拒绝理由一致）。
+- 若接受非 Rust 的 UI 层：**Qt/QML**（项目内已有完整实现）与 **Flutter** 是成熟度最高的全平台路线，Rust 仅做核心逻辑。
+- 对阅读器而言，中文 IME、文本输入与无障碍比“渲染快几毫秒”重要得多，年轻方案的隐性风险需计入。
+
+**决定**：暂不更换，继续使用 Slint；若要验证替代方案，最值得做原型的是 **Makepad**，其次是 **Dioxus 移动端**。
+
+## 12. Android 启动恢复阅读历史（2026-12-17）
+
+**需求**：Android 版每次打开应用能恢复上次阅读的电子书、阅读位置与书库目录。
+
+**现状与断点**：`Settings` 本来已有 `last_book` / `last_folder` / `positions`，启动时也会尝试恢复，但 Android 上有三处断链，实际等于每次冷启动都是默认状态：
+
+1. **设置路径不可写**：`platform::settings_path()` 走 `dirs::config_dir()`，Android 上没有可用的配置目录，回退成相对进程 CWD 的 `.config/nestread/settings.json`，写入静默失败。
+2. **SAF 授权不持久**：选择文件/文件夹后没有调用 `takePersistableUriPermission`，进程重启后 `content://` 授权失效；即使记住了目录 URI 也读不到。
+3. **位置键不一致**：打开 `content://` 书时 `book_path` 实际是私有缓存副本的路径，而恢复时按原 URI 查找章节 → 永远命中不到；`last_book` 记录的也是缓存路径或显示名，可能已被缓存淘汰或根本不存在。
+
+**修复**：
+
+- `platform::settings_path()` 在 Android 上改用应用私有目录 `filesDir/settings.json`（经 `stash_activity` 保存的 activity 走 JNI 获取 `getFilesDir()`）；桌面/其他平台仍用系统配置目录。
+- `BookPickerActivity` 在 `onActivityResult` 中对返回 URI 调用 `takePersistableUriPermission(READ)`，启动选择器时附带 `FLAG_GRANT_READ_URI_PERMISSION | FLAG_GRANT_PERSISTABLE_URI_PERMISSION`，使书库树与单文件授权跨重启有效。
+- 统一“书籍身份” `book_key()`：`content://` 用原始 URI，其余用本地路径；位置、rendition 选择与 `last_book` 全部以它为键保存和恢复。
+- 页码持久化：`Settings` 新增 `pages` 映射（旧 JSON 无此字段时 serde 默认，兼容旧设置），`remember_position` 同时记录章节与页码；翻页/分页完成时节流（1 s）写盘，切换章节立即写盘；恢复在分页完成后应用并按实际页数 clamp（字号或设备变化导致页数不同也安全）。
+- Android 的「打开文件…」改为返回 SAF URI（不再只返回字节），使单文件打开与书库条目走同一条“可恢复”路径。
+
+**验证**：`cargo test` 全绿（核心 14 + 集成 5 + 应用 1）；host、wasm32 与 aarch64-linux-android 的 `cargo check` 通过。APK 打包与 Android 真机回归待做（当前无设备连接）。
+
 ## 附：关键提交前检查
 
 - `cargo test --manifest-path rust/Cargo.toml`（核心 + 应用测试）

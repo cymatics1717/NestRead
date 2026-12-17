@@ -138,6 +138,60 @@ After the slicing worker panicked it never sent `SliceDone`, so `busy_slice` sta
 
 **Lessons**: a worker panic must always clear the busy state; font-matching failures can come from style, not just family.
 
+## 11. UI toolkit re-evaluation: GPUI instead of Slint? (2026-12-17)
+
+**Question**: could Slint be replaced with Rust + GPUI, and what other candidates exist given the full-platform goal?
+
+**GPUI verdict**: technically feasible for desktop only; not viable while Android / iOS / Wasm must be kept.
+
+- GPUI is Zed's own GPU UI framework and covers desktop only (macOS/Windows/Linux, with a relatively new Linux backend) — there are no mobile or Wasm backends, while `nestread-app` currently builds for desktop, Android (`backend-android-activity-06` + JNI) and wasm32 (`wasm-bindgen` / `web-sys`).
+- Maturity: no stable crates.io release (usually a git dependency on the Zed repo), frequent breaking API changes, and sparse documentation, widgets and ecosystem; IME, accessibility and clipboard details have to be handled by hand.
+- Migration scope: `nestread-core` is UI-agnostic and unaffected; only `nestread-app` changes: `build.rs`, `Cargo.toml`, the 912-line `ui/app.slint`, and the Slint usage in `src/app.rs` (ModelRc/VecModel, Timer, SharedPixelBuffer images, StyledText markdown, Android integration).
+- If the motivation is performance: Slint already renders on the GPU, so the gain is doubtful; for a desktop-only swap, egui / iced / Dioxus have more stable ecosystems than GPUI.
+
+**Full-platform candidate matrix** (D desktop / A Android / I iOS / W Web-Wasm):
+
+| Option | D | A | I | W | Maturity / notes |
+|---|---|---|---|---|---|
+| **Slint** (current) | ✅ | ✅ | ✅ | ✅ | Native rendering, Rust-first with a declarative DSL; multi-platform is an official goal, small community |
+| **Makepad** | ✅ | ✅ | ✅ | ✅ | Pure Rust + its own DSL, backends for every target; but very young, thin docs, rough edges around IME/accessibility |
+| **egui / eframe** | ✅ | ⚠️ | ❌ | ✅ | Desktop and wasm are solid; Android runs through winit but is unofficial; no real iOS path; immediate mode, weaker CJK IME and interaction model |
+| **Dioxus (Blitz renderer)** | ✅ | ⚠️ | ⚠️ | ✅ | HTML/CSS-like; mobile is still experimental and the API moves fast |
+| **Tauri 2** | ✅ | ✅ | ✅ | — | WebView approach: desktop and mobile are supported, but “Web” is just the web page itself — there is no unified Wasm build; the UI is HTML/JS |
+| **Qt/QML** (`qt/` already in the repo, or CXX-Qt) | ✅ | ✅ | ✅ | ✅ | The most mature option, already proven in this project; but the UI is QML, the toolchain is C++/CMake, and Qt licensing needs attention |
+| **Flutter + Rust core** (flutter_rust_bridge) | ✅ | ✅ | ✅ | ✅ | Mature rendering on all platforms; but the UI language becomes Dart and Rust only keeps the core |
+| **iced** | ✅ | ❌ | ❌ | ⚠️ | Desktop-focused, no mobile roadmap |
+| **Xilem / Masonry** | ✅ | ❌ | ❌ | ❌ | Experimental, desktop only |
+
+**Takeaways**:
+
+- For pure Rust + native rendering + all platforms, the real choices are **Slint and Makepad**; egui lacks iOS, iced/Xilem lack mobile, and Dioxus mobile is still experimental.
+- If a WebView is acceptable, **Tauri 2** covers desktop and mobile, but it is not native rendering and has no unified Wasm target (the same reasons it was rejected in section 0).
+- If a non-Rust UI layer is acceptable, **Qt/QML** (already fully implemented here) and **Flutter** are the most mature all-platform routes, with Rust kept as the core.
+- For a reader, CJK IME, text input and accessibility matter far more than a few milliseconds of rendering, so the hidden risks of young toolkits count heavily.
+
+**Decision**: keep Slint for now; if an alternative is to be prototyped, **Makepad** first, then **Dioxus mobile**.
+
+## 12. Restoring reading history on Android launch (2026-12-17)
+
+**Goal**: on Android, each launch should restore the last ebook, its reading position and the library folder.
+
+**State and breakages**: `Settings` already had `last_book` / `last_folder` / `positions` and startup already tried to restore them, but three links were broken on Android, so every cold start effectively began from defaults:
+
+1. **Unwritable settings path**: `platform::settings_path()` used `dirs::config_dir()`, which has no usable value on Android; it fell back to `.config/nestread/settings.json` relative to the process CWD and writes failed silently.
+2. **SAF grants not persisted**: the pickers never called `takePersistableUriPermission`, so `content://` grants died with the process; even a remembered folder URI could not be read again.
+3. **Inconsistent position keys**: opening a `content://` book set `book_path` to the private cache copy, while restore looked the chapter up under the original URI, so it never matched; `last_book` stored the cache path or a display name, which could be evicted or never exist.
+
+**Fixes**:
+
+- On Android, `platform::settings_path()` now uses the app-private `filesDir/settings.json` (JNI `getFilesDir()` via the activity stashed by `stash_activity`); desktop/other platforms keep the system config dir.
+- `BookPickerActivity.onActivityResult` calls `takePersistableUriPermission(READ)` on the returned URI, and the picker intents carry `FLAG_GRANT_READ_URI_PERMISSION | FLAG_GRANT_PERSISTABLE_URI_PERMISSION`, so library-tree and single-file grants survive restarts.
+- One book identity, `book_key()`: the original URI for `content://`, the local path otherwise; positions, rendition choices and `last_book` are all saved and restored under it.
+- Page persistence: `Settings` gains a `pages` map (serde-default so old JSON still loads), `remember_position` records chapter and page together; page turns/finished pagination save at most once per second, chapter changes save immediately, and restore is applied after pagination and clamped to the real page count (safe when font size or device changes the count).
+- Android's "Open file…" now returns the SAF URI instead of only bytes, so single-file opens follow the same restorable path as library entries.
+
+**Verification**: `cargo test` green (14 core + 5 integration + 1 app); `cargo check` passes for host, wasm32 and aarch64-linux-android. APK packaging and an on-device regression are still pending (no device connected).
+
 ## Appendix: pre-commit checks
 
 - `cargo test --manifest-path rust/Cargo.toml`

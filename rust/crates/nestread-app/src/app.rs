@@ -138,6 +138,9 @@ pub struct Reader {
     current_page: usize, // 1-based
     pending_anchor: String,
     jump_to_last: bool,
+    /// (chapter, page) restored from settings; applied once the chapter's
+    /// pagination arrives (page counts depend on metrics/font size).
+    pending_restore_page: Option<(usize, usize)>,
     // Async bookkeeping
     busy: bool,
     busy_parse: bool,
@@ -184,6 +187,8 @@ pub struct Reader {
     // Tree expansion state (index paths like "0.2.1")
     toc_expanded: HashSet<String>,
     lib_expanded: HashSet<String>,
+    // Settings write throttling for page turns (chapter changes save eagerly).
+    last_settings_save: Instant,
 }
 
 fn spawn_or_run<F: FnOnce() + Send + 'static>(f: F) {
@@ -242,6 +247,7 @@ impl Reader {
             current_page: 1,
             pending_anchor: String::new(),
             jump_to_last: false,
+            pending_restore_page: None,
             busy: false,
             busy_parse: false,
             busy_slice: false,
@@ -281,11 +287,45 @@ impl Reader {
             rendered_dark: false,
             toc_expanded: HashSet::new(),
             lib_expanded: HashSet::new(),
+            // Far enough in the past that the first position save goes through.
+            last_settings_save: Instant::now() - Duration::from_secs(10),
         }
     }
 
     fn save_settings(&self) {
         self.settings.save(&self.settings_path);
+    }
+
+    /// Throttled variant for page turns: the position lives in memory on
+    /// every change, but flash writes happen at most once per second.
+    fn save_settings_throttled(&mut self) {
+        if self.last_settings_save.elapsed() >= Duration::from_secs(1) {
+            self.last_settings_save = Instant::now();
+            self.save_settings();
+        }
+    }
+
+    /// Stable identity of the open book for persisted state: the SAF URI
+    /// when there is one (it survives restarts and cache eviction), else the
+    /// local path. Keeping this consistent between save and restore is what
+    /// makes "reopen at the last position" work on Android.
+    fn book_key(&self) -> String {
+        if self.source_hint.starts_with("content://") {
+            self.source_hint.clone()
+        } else if self.book_path.is_empty() {
+            local_path(&self.source_hint)
+        } else {
+            self.book_path.clone()
+        }
+    }
+
+    fn remember_position(&mut self) {
+        if self.book_path.is_empty() && self.source_hint.is_empty() {
+            return;
+        }
+        let key = self.book_key();
+        self.settings
+            .remember_position(&key, self.current_chapter, self.current_page);
     }
 
     /// The UI busy flag is derived from the three job kinds. (The Qt
@@ -418,8 +458,11 @@ impl Reader {
     }
 
     fn open_book_with_saved(&mut self, ui: &AppWindow, path: &str) {
-        let saved = self.settings.saved_chapter(&local_path(path));
-        nlog!("open_book_with_saved path={path:?} saved_chapter={saved}");
+        let key = local_path(path);
+        let saved = self.settings.saved_chapter(&key);
+        let saved_page = self.settings.saved_page(&key);
+        nlog!("open_book_with_saved path={path:?} saved_chapter={saved} saved_page={saved_page}");
+        self.pending_restore_page = if saved_page > 1 { Some((saved, saved_page)) } else { None };
         self.open_book(ui, path, saved);
     }
 
@@ -559,21 +602,22 @@ impl Reader {
         if self.suppress_rendition_picker || self.rendition_titles.len() < 2 {
             return;
         }
-        if self.rendition_auto_path == self.book_path {
+        let key = self.book_key();
+        if self.rendition_auto_path == key {
             return;
         }
-        match self.settings.saved_rendition(&self.book_path) {
+        match self.settings.saved_rendition(&key) {
             Some(i) if i > 0 && i != self.current_rendition && i < self.rendition_titles.len() => {
-                self.rendition_auto_path = self.book_path.clone();
+                self.rendition_auto_path = key;
                 self.suppress_rendition_picker = true;
                 self.open_rendition(ui, i);
             }
             None => {
-                self.rendition_auto_path = self.book_path.clone();
+                self.rendition_auto_path = key;
                 ui.set_show_rendition_dialog(true);
             }
             Some(_) => {
-                self.rendition_auto_path = self.book_path.clone();
+                self.rendition_auto_path = key;
             }
         }
     }
@@ -592,8 +636,9 @@ impl Reader {
 
     fn rendition_chosen(&mut self, ui: &AppWindow, index: usize) {
         self.suppress_rendition_picker = true;
-        self.rendition_auto_path = self.book_path.clone();
-        self.settings.remember_rendition(&self.book_path, index);
+        let key = self.book_key();
+        self.rendition_auto_path = key.clone();
+        self.settings.remember_rendition(&key, index);
         self.save_settings();
         ui.set_show_rendition_dialog(false);
         self.open_rendition(ui, index);
@@ -703,7 +748,7 @@ impl Reader {
     fn set_current_chapter(&mut self, ui: &AppWindow, chapter: usize) {
         if self.current_chapter != chapter {
             self.current_chapter = chapter;
-            self.settings.remember_chapter(&self.book_path, chapter);
+            self.remember_position();
             self.save_settings();
             self.push_snapshot();
             let _ = ui;
@@ -860,6 +905,10 @@ impl Reader {
                 .unwrap_or(1);
             self.current_page = dest;
             self.pending_anchor.clear();
+        } else if let Some((chapter, page)) = self.pending_restore_page.take() {
+            // Resume where the reader left off; page counts may have changed
+            // (different font size/device), so clamp below.
+            self.current_page = if chapter == self.current_chapter { page } else { 1 };
         } else if self.jump_to_last {
             self.jump_to_last = false;
             self.current_page = page_count;
@@ -877,6 +926,8 @@ impl Reader {
         }
         tlog("finish_slicing total (UI thread)", t_finish);
         self.sync_center_label(ui);
+        self.remember_position();
+        self.save_settings_throttled();
     }
 
     // -- rendering -----------------------------------------------------------
@@ -970,6 +1021,8 @@ impl Reader {
         self.last_flip_at = Some(Instant::now());
         self.update_flip(ui);
         self.sync_center_label(ui);
+        self.remember_position();
+        self.save_settings_throttled();
     }
 
     fn update_flip(&mut self, ui: &AppWindow) {
