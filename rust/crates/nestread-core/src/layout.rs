@@ -745,9 +745,15 @@ impl<'a> Builder<'a> {
                 self.flush_para();
             }
             _ if CONTAINER_TAGS.contains(&tag) => {
+                // Containers are still block-level boxes in CSS: inline content
+                // directly inside one must not merge with a sibling container's
+                // text (e.g. a TOC page made of one <div> per entry would
+                // otherwise collapse into a single space-separated paragraph).
+                self.flush_para();
                 let mut ictx = ctx.clone();
                 if let Some(v) = decls.get("text-align") { ictx.align = parse_align(v).unwrap_or(ictx.align); }
                 self.walk_children(node, &ictx);
+                self.flush_para();
             }
             _ => {
                 // Inline element: adjust ctx, walk children.
@@ -1506,5 +1512,56 @@ mod tests {
     #[test]
     fn clean_paths() {
         assert_eq!(crate::paths::clean_rel_path("a/../b"), "b");
+    }
+
+    fn blocks_of(html: &str) -> Vec<Block> {
+        let doc = Html::parse_document(html);
+        let body = doc
+            .tree
+            .root()
+            .descendants()
+            .find(|n| n.value().as_element().map(|e| tag_of(e) == "body").unwrap_or(false))
+            .expect("body");
+        let ctx = Ctx {
+            bold: false,
+            italic: false,
+            mono: false,
+            color: None,
+            size_scale: 1.0,
+            underline: false,
+            link: None,
+            align: ParaAlign::Left,
+            preserve: false,
+            list_depth: 0,
+        };
+        let mut builder = Builder::new(&[], String::new(), 16.0);
+        builder.walk_children(body, &ctx);
+        builder.flush_para();
+        builder.out
+    }
+
+    fn para_text(block: &Block) -> Option<String> {
+        match block {
+            Block::Para(p) => Some(p.runs.iter().map(|(t, _)| t.as_str()).collect()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn sibling_block_containers_stay_separate() {
+        // A TOC page made of one <div> per entry: each entry is its own line,
+        // not one space-joined paragraph.
+        let blocks = blocks_of(
+            "<html><body><div class=\"toc\"><a href=\"#a\">第一章</a></div><div class=\"toc\"><a href=\"#b\">第二章</a></div></body></html>",
+        );
+        let paras: Vec<String> = blocks.iter().filter_map(para_text).collect();
+        assert_eq!(paras, vec!["第一章".to_string(), "第二章".to_string()]);
+    }
+
+    #[test]
+    fn block_container_wrapper_adds_no_empty_paragraphs() {
+        let blocks = blocks_of("<html><body><div><p>a</p><p>b</p></div></body></html>");
+        let paras: Vec<String> = blocks.iter().filter_map(para_text).collect();
+        assert_eq!(paras, vec!["a".to_string(), "b".to_string()]);
     }
 }
